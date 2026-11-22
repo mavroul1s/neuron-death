@@ -1,4 +1,4 @@
-# Local AI-assistant context and working notes (never publish)
+# Local credentials, environments and run staging
 /api_kaggle/
 **/kaggle.json
 .env
@@ -6,13 +6,15 @@
 /remote_runs/
 /.test_deps/
 /.kaggle_tools/
-/.claude/
-/.codex/
-/.agents/
-/CLAUDE.md
-/AGENTS.md
-/protocol_weeks_1_2_v2.md
-/docs/NEURON_METHODS.md
+
+# Local documentation and editor tooling
+*.[mM][dD]
+*.[mM][dD][xX]
+*.[mM][aA][rR][kK][dD][oO][wW][nN]
+.claude/
+.codex/
+.agents/
+.cursor/
 
 # Manuscript under construction: keep the complete paper tree and all LaTeX
 # sources/build products out of GitHub until the manuscript is ready.
@@ -30,9 +32,8 @@
 *.synctex.gz
 *.toc
 
-# Run outputs. runs/LEDGER.md remains the versioned compute appendix.
+# Local run outputs and ledger.
 /runs/*
-!/runs/LEDGER.md
 
 # Local dataset cache. The self-contained Kaggle upload archive is allowed
 # explicitly below, so the raw/cache copy is not duplicated in the repository.
@@ -41,8 +42,7 @@
 # Intermediate bundles, rebuilt by scripts/package_for_kaggle.py.
 /dist/
 
-# Publish only the exact artifacts currently uploaded for the neuron-methods
-# Kaggle run; keep the other generated/staged notebooks local.
+# Publish the selected Kaggle package and notebooks.
 /kaggle_upload/*
 !/kaggle_upload/1_DATASET_neuron-death-code.zip
 !/kaggle_upload/2_neuron_methods.ipynb

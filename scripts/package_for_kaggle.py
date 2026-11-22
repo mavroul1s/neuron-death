@@ -11,7 +11,7 @@ Writes `dist/neuron-death-code.zip` containing only what a run needs, with the
 repository contents at the **root** of the archive so the notebook's dataset
 discovery finds `src/train.py` one level down rather than three.
 
-Excluded: `__pycache__`, `.git`, caches, assistant-local files, the manuscript,
+Excluded: `__pycache__`, `.git`, caches, local tooling, Markdown, the manuscript,
 `runs/` (results live in their own versioned Dataset), and raw `data/` files.
 The compact `data/mnist.npz` exception is bundled so the upload is standalone.
 """
@@ -31,6 +31,7 @@ EXCLUDE_DIRS = {
     ".agents",
     ".claude",
     ".codex",
+    ".cursor",
     ".git",
     ".pytest_cache",
     ".mypy_cache",
@@ -48,38 +49,26 @@ EXCLUDE_DIRS = {
     ".test_deps",
     ".kaggle_tools",
 }
-EXCLUDE_SUFFIXES = {".pyc", ".pyo", ".zip", ".parquet", ".pt", ".tex"}
-EXCLUDE_FILES = {
-    Path("AGENTS.md"),
-    Path("CLAUDE.md"),
-    Path("docs/NEURON_METHODS.md"),
-    Path("protocol_weeks_1_2_v2.md"),
-}
+EXCLUDE_SUFFIXES = {".pyc", ".pyo", ".zip", ".parquet", ".pt", ".tex", ".md", ".mdx", ".markdown"}
 
-#: Kept despite their directories being excluded.
-#:
-#: `runs/LEDGER.md` is the compute appendix and is a few KB.
-#:
 #: `data/mnist.npz` is 11 MB and never changes, so bundling it costs almost
 #: nothing and removes a standing failure mode: the notebook locates MNIST by
 #: searching for `mnist.npz` under /kaggle/input, and with it in here the run
 #: works whether or not a separate data Dataset happens to be attached. The raw
 #: idx-ubyte files stay excluded -- they are the same bytes again, and they are
 #: what pushed the upload past Kaggle's 1000-file limit.
-FORCE_INCLUDE = {Path("runs/LEDGER.md"), Path("data/mnist.npz")}
+MNIST_CACHE = Path("data/mnist.npz")
 
 
 def _wanted(path: Path) -> bool:
     rel = path.relative_to(ROOT)
     if path.name.lower() == "kaggle.json" or path.name.startswith(".env"):
         return False
-    if rel in FORCE_INCLUDE:
+    if rel == MNIST_CACHE:
         return True
-    if rel in EXCLUDE_FILES:
-        return False
     if any(part in EXCLUDE_DIRS for part in rel.parts):
         return False
-    if path.suffix in EXCLUDE_SUFFIXES:
+    if path.suffix.lower() in EXCLUDE_SUFFIXES:
         return False
     return True
 
