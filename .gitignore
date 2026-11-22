@@ -9,6 +9,7 @@
 
 # Local documentation and editor tooling
 *.[mM][dD]
+!/README.md
 *.[mM][dD][xX]
 *.[mM][aA][rR][kK][dD][oO][wW][nN]
 .claude/
