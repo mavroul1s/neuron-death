@@ -5,6 +5,7 @@ from pathlib import Path
 
 import pandas as pd
 
+from src.analysis.fuzzy_comparison import seed_block_bootstrap
 from src.analysis.stats import iqm
 from src.analysis.survival import death_episodes, iter_panels, transitions
 
@@ -30,6 +31,8 @@ def measure(root):
     completed = e[~e.censored]
     return dict(runs=by_run,
         iqm_pct={k:iqm(d[k]) for k in ("reactivated_pct","ever_silent_pct","late_silent_pct")},
+        reactivated_pct_interval=seed_block_bootstrap(d.reactivated_pct.to_numpy(),
+            n_bootstrap=20000, seed=20261208).as_dict(),
         completed_episodes=int(len(completed)), censored_episodes=int(e.censored.sum()),
         median_completed_tasks=float(completed.length_tasks.median()),
         one_task_completed_pct=100*float(completed.length_tasks.eq(1).mean()))

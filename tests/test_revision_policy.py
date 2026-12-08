@@ -108,3 +108,19 @@ def test_cbp_matches_unmodified_gnt_on_identical_updates():
     assert total>0
     for age,actual in zip(reference.ages,port.gnt.ages):
         assert torch.equal(age,actual)
+
+
+def test_replay_detects_changed_schedule(tmp_path):
+    import hashlib
+
+    path = tmp_path / "events.json"
+    payload = b'{"widths":[2],"events":[[8,[1]]],"total_resets":1}'
+    path.write_bytes(payload)
+    config = RecyclerConfig(kind="snr_dose_yoked", yoked_schedule_path=str(path),
+        replay_selection="random", schedule_sha256=hashlib.sha256(payload).hexdigest())
+    recycler = Recycler(config, seed=3)
+    recycler.load_snr_dose_yoked_schedule(path, [2])
+    assert recycler.due(8)
+    path.write_bytes(payload.replace(b"8", b"9"))
+    with pytest.raises(ValueError, match="SHA-256 mismatch"):
+        recycler.load_snr_dose_yoked_schedule(path, [2])

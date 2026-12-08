@@ -49,6 +49,15 @@ def config(plan, dataset, seed, arm, cache, root):
         recycle.update(kind=arm)
         if arm in ("redo", "regrama"):
             recycle["tau"] = 0.1 if arm == "redo" else 0.01
+    elif arm in ("cbp_dose", "redo_short", "regrama_short"):
+        comparison = json.loads(PLAN.with_name("comparator_diagnostics.json").read_text())
+        method = arm.split("_", 1)[0]
+        settings = comparison[method]
+        recycle["kind"] = method
+        if method == "cbp":
+            recycle.update(rate=settings["rate"], maturity=settings["maturity_updates"])
+        else:
+            recycle.update(freq=settings["frequency"], tau=settings["tau"])
     elif arm in ("full", "candidate", "age", "fuzzy_only") or arm.startswith("fixed"):
         mode = {"age": "age_only_early", "candidate": "fuzzy_gradient_zero"}.get(arm, "fuzzy_early")
         settings = dict(mode=mode, log_every=1, gain=0.5)

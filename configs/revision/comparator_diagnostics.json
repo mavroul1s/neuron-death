@@ -1,0 +1,25 @@
+{
+  "stage": "development mechanism checks on the short MNIST stream",
+  "seeds": [
+    101,
+    102,
+    103
+  ],
+  "cbp": {
+    "stem": "cbp_dose",
+    "rate": 0.0013,
+    "maturity_updates": 100,
+    "reason": "Target roughly 90 replacements on seed 101. 90/(128*540) is approximately .0013. This is a dose check alongside the standard rate of .0001."
+  },
+  "redo": {
+    "stem": "redo_short",
+    "frequency": 160,
+    "tau": 0.1
+  },
+  "regrama": {
+    "stem": "regrama_short",
+    "frequency": 160,
+    "tau": 0.01
+  },
+  "reason": "At the historical 1000-update cadence neither ReDo nor ReGraMa fires in a 640-update pilot. The separately named versions schedule four decision events and retain the reference thresholds."
+}
