@@ -37,6 +37,8 @@ MNIST_MIRRORS = (
     "https://storage.googleapis.com/cvdf-datasets/mnist/",
 )
 
+FASHION_MNIST_MIRRORS = ("https://raw.githubusercontent.com/zalandoresearch/fashion-mnist/master/data/fashion/",)
+
 CIFAR10_URL = "https://www.cs.toronto.edu/~kriz/cifar-10-python.tar.gz"
 
 
@@ -66,15 +68,16 @@ def _read_idx_gz(path: Path) -> np.ndarray:
         return np.frombuffer(f.read(), dtype=np.uint8).reshape(dims)
 
 
-def prepare_mnist(root: Path) -> Path:
-    raw = root / "raw"
+def prepare_mnist(root: Path, fashion: bool = False) -> Path:
+    raw = root / "raw" / "fashion_mnist" if fashion else root / "raw"
+    mirrors = FASHION_MNIST_MIRRORS if fashion else MNIST_MIRRORS
     arrays = {
-        key: _read_idx_gz(_download(fn, raw / fn, MNIST_MIRRORS))
+        key: _read_idx_gz(_download(fn, raw / fn, mirrors))
         for key, fn in MNIST_FILES.items()
     }
     assert arrays["x_train"].shape == (60000, 28, 28), arrays["x_train"].shape
     assert arrays["x_test"].shape == (10000, 28, 28), arrays["x_test"].shape
-    out = root / "mnist.npz"
+    out = root / ("fashion_mnist.npz" if fashion else "mnist.npz")
     np.savez_compressed(out, **arrays)
     return out
 
@@ -114,12 +117,13 @@ def prepare_cifar10(root: Path) -> Path:
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--dataset", choices=["mnist", "cifar10"], required=True)
+    ap.add_argument("--dataset", choices=["mnist", "fashion_mnist", "cifar10"], required=True)
     ap.add_argument("--root", default="data")
     args = ap.parse_args(argv)
 
     root = Path(args.root)
-    out = prepare_mnist(root) if args.dataset == "mnist" else prepare_cifar10(root)
+    out = (prepare_cifar10(root) if args.dataset == "cifar10"
+           else prepare_mnist(root, fashion=args.dataset == "fashion_mnist"))
     digest = hashlib.sha256(out.read_bytes()).hexdigest()[:16]
     print(f"wrote {out} ({out.stat().st_size / 1e6:.1f} MB, sha256:{digest})")
     print("Upload this folder as a Kaggle Dataset and point data.root at it.")

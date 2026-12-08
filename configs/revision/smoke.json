@@ -1,0 +1,17 @@
+{
+  "run_id": "revision_v10_policy_smoke_relu",
+  "seed": 101,
+  "device": "cpu",
+  "data": {"name": "permuted_mnist", "n_tasks": 2, "batch_size": 128},
+  "model": {"hidden_dims": [32, 32], "activation": "relu"},
+  "optim": {"lr": 0.1},
+  "probe": {"n_probe": 128},
+  "checkpoint": {"every_tasks": 1},
+  "recycling": {
+    "kind": "snr_fuzzy_recovery",
+    "recovery_boost": 2.0,
+    "recovery_steps": 100,
+    "zero_outgoing_after_event": true,
+    "fuzzy_threshold": {"mode": "fuzzy_early", "log_every": 100}
+  }
+}

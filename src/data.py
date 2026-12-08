@@ -328,6 +328,7 @@ class PermutedMNIST(ContinualDataset):
 
     input_dim = 784
     n_classes = 10
+    raw_loader = staticmethod(load_mnist)
 
     def __init__(
         self,
@@ -339,7 +340,7 @@ class PermutedMNIST(ContinualDataset):
         n_probe: int = 2048,
         reference: str = "identity",
     ):
-        x_tr, y_tr, x_te, y_te = load_mnist(root)
+        x_tr, y_tr, x_te, y_te = self.raw_loader(root)
         x_tr = (x_tr.reshape(len(x_tr), -1).astype(np.float32) / 255.0)
         x_te = (x_te.reshape(len(x_te), -1).astype(np.float32) / 255.0)
         y_tr = y_tr.astype(np.int64)
@@ -368,6 +369,20 @@ class PermutedMNIST(ContinualDataset):
 
     def _apply_reference(self, x, y):
         return x[:, self._ref_perm], y
+
+
+def load_fashion_mnist(root):
+    """Offline, explicitly named cache; NEVER fall back to handwritten MNIST."""
+    path = Path(root) / "fashion_mnist.npz"
+    if not path.is_file():
+        raise FileNotFoundError(f"Attach the V10 offline data bundle: missing {path}")
+    with np.load(path, allow_pickle=False) as z:
+        return tuple(z[key] for key in ("x_train", "y_train", "x_test", "y_test"))
+
+
+class PermutedFashionMNIST(PermutedMNIST):
+    """Same stream/preprocessing as MNIST, using Zalando's clothing dataset."""
+    raw_loader = staticmethod(load_fashion_mnist)
 
 
 # ---------------------------------------------------------------------------
@@ -449,6 +464,8 @@ def build_dataset(cfg: dict, device: torch.device) -> ContinualDataset:
     )
     if name == "permuted_mnist":
         return PermutedMNIST(**kwargs)
+    if name == "permuted_fashion_mnist":
+        return PermutedFashionMNIST(**kwargs)
     if name == "label_shuffled_cifar10":
         # flatten=False keeps images as NCHW for the CNN of Setting 2.
         return LabelShuffledCIFAR10(**kwargs, flatten=bool(cfg.get("flatten", True)))

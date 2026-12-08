@@ -136,6 +136,10 @@ class Trainer:
             probe_cfg=self.probe_cfg,
             run_id=self.run_id,
         )
+        self.cbp = None
+        if self.recycler.cfg.kind == "cbp":
+            from .continual_backprop import ContinualBackprop
+            self.cbp = ContinualBackprop(self.model, self.optimizer, self.cfg["recycling"])
         self.recycler.initialize_learning_monitor(self.model)
         if self.recycler.cfg.kind in ("fuzzy_v2_yoked_random", "fuzzy_budget_yoked_random"):
             source_run = self.recycler.cfg.learning_degree.get("yoked_from_run_id")
@@ -147,6 +151,11 @@ class Trainer:
                     f"completed fuzzy V2 source schedule not found: {source}"
                 )
             self.recycler.load_yoked_schedule(source, self.model.hidden_dims)
+        if self.recycler.cfg.kind == "snr_dose_yoked":
+            source = Path(self.recycler.cfg.yoked_schedule_path)
+            if not source.is_file():
+                raise FileNotFoundError(f"frozen SNR dose schedule not found: {source}")
+            self.recycler.load_snr_dose_yoked_schedule(source, self.model.hidden_dims)
         self.sp = ShrinkPerturbConfig.from_dict(self.cfg["shrink_perturb"])
         self._sp_gen = torch.Generator()
         self._sp_gen.manual_seed(int(self.cfg["seed"]) ^ _SALT_SP)
@@ -182,6 +191,8 @@ class Trainer:
         }
         if self.recycler.learning_monitor is not None:
             self.logs["learning_degree"] = ShardedParquetLog(self.run_dir, "learning_degree")
+        if self.recycler.threshold_monitor is not None:
+            self.logs["fuzzy_threshold"] = ShardedParquetLog(self.run_dir, "fuzzy_threshold")
 
         save_config(self.cfg, self.run_dir / "config.json")
         with open(self.run_dir / "environment.json", "w", encoding="utf-8") as f:
@@ -222,8 +233,10 @@ class Trainer:
         self._t_start = time.perf_counter()
         for task_idx in range(start_task, n_tasks):
             self._run_task(task_idx)
-            print(f"TRAINING_PROGRESS run_id={self.run_id} task={task_idx + 1}/{n_tasks} "
-                  f"step={self.global_step}", flush=True)
+            progress_every = max(1, int(os.environ.get("NEURON_DEATH_PROGRESS_EVERY", "1")))
+            if (task_idx + 1) % progress_every == 0 or task_idx + 1 == n_tasks:
+                print(f"TRAINING_PROGRESS run_id={self.run_id} task={task_idx + 1}/{n_tasks} "
+                      f"step={self.global_step}", flush=True)
             is_last = task_idx == n_tasks - 1
             if (task_idx + 1) % ckpt_every == 0 or is_last:
                 for log in self.logs.values():
@@ -262,6 +275,8 @@ class Trainer:
                 logits, _, train_posts = model.forward_with_activations(xb)
                 for post in train_posts:
                     post.retain_grad()
+            elif self.cbp is not None:
+                logits, _, train_posts = model.forward_with_activations(xb)
             elif self.recycler.needs_training_activations:
                 logits, _, train_posts = model.forward_with_activations(xb)
                 self.recycler.observe_activations(train_posts)
@@ -283,6 +298,10 @@ class Trainer:
 
             opt.zero_grad(set_to_none=True)
             total.backward()
+            if self.recycler.threshold_monitor is not None:
+                self.logs["fuzzy_threshold"].add_rows(self.recycler.observe_threshold_gradients(
+                    model, self.global_step + 1, task_idx,
+                ))
             self.recycler.apply_recovery_gradient_boost(
                 model, self.global_step + 1
             )
@@ -294,6 +313,17 @@ class Trainer:
                 ))
             opt.step()
 
+            if self.cbp is not None:
+                choices = self.cbp.step(train_posts)
+                if any(idx.numel() for idx in choices):
+                    for layer, idx in enumerate(choices):
+                        was_recycled[layer][idx.cpu().numpy()] = True
+                        n_recycled += idx.numel()
+                    self.logs["recycling"].add_rows([
+                        dict(run_id=self.run_id, arm="cbp", step=self.global_step + 1,
+                             task_idx=task_idx, layer_idx=layer, k=idx.numel())
+                        for layer, idx in enumerate(choices)
+                    ])
             self.global_step += 1
             step_in_task += 1
             bs = int(yb.shape[0])
@@ -521,6 +551,8 @@ class Trainer:
             },
             "shard_dir": str(self.run_dir / "_shards"),
         }
+        if self.cbp is not None:
+            state["cbp"] = self.cbp.state_dict()
         path = self._checkpoint_path(task_idx)
         tmp = path.with_suffix(".pt.tmp")
         torch.save(state, tmp)
@@ -540,7 +572,11 @@ class Trainer:
         path = self._latest_checkpoint()
         if path is None:
             return None
-        state = torch.load(path, map_location=self.device, weights_only=False)
+        # Generator states (including CUDA RNG states) are CPU ByteTensors.
+        # Mapping the whole checkpoint to CUDA breaks the CPU recycling/S&P
+        # generators on resume. Model/optimizer load_state_dict transfer their
+        # own tensors to the live parameter devices; RNG buffers stay on CPU.
+        state = torch.load(path, map_location="cpu", weights_only=False)
         if state.get("config_hash") != self.hash:
             raise RuntimeError(
                 f"{path} was written by config hash {state.get('config_hash')} "
@@ -549,6 +585,8 @@ class Trainer:
         self.model.load_state_dict(state["model"])
         self.optimizer.load_state_dict(state["optimizer"])
         self.recycler.load_state_dict(state["recycler"])
+        if self.cbp is not None:
+            self.cbp.load_state_dict(state["cbp"])
         self._sp_gen.set_state(state["sp_gen"])
         rng = state["rng"]
         torch.set_rng_state(rng["torch"].cpu() if torch.is_tensor(rng["torch"]) else rng["torch"])
@@ -571,6 +609,10 @@ class Trainer:
         paths = {name: log.finalize() for name, log in self.logs.items()}
         cleanup_shard_dir(self.run_dir)
         self._verify_per_neuron_log(n_tasks, paths.get("neurons"))
+        if self.recycler.threshold_monitor is not None:
+            path = paths.get("fuzzy_threshold")
+            if path is None or pq.read_metadata(path).num_rows == 0:
+                raise RuntimeError("fuzzy SNR run missing the prospective threshold log")
         if self.recycler.learning_monitor is not None:
             degree_path = paths.get("learning_degree")
             if degree_path is None or pq.read_metadata(degree_path).num_rows == 0:

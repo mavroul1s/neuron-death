@@ -1,0 +1,26 @@
+{
+  "stage": "development only",
+  "seeds": [101, 102, 103],
+  "examples_per_task": 4096,
+  "subset_seed": 241207,
+  "tasks": 20,
+  "batch_size": 128,
+  "widths": [64, 64],
+  "warmup": 5,
+  "threshold_bounds": [100, 20000],
+  "update_interval_tasks": 16,
+  "mnist_lr": 0.1,
+  "fashion_lr": 0.03,
+  "recovery": [2, 100],
+  "diagnostic_window": [0.75, 1.05],
+  "candidate": "After inspection of seed 101 under the original policy, lower only the gradient breakpoint from 0.1 to 0.0. No second candidate. Seeds 102 and 103 remain development seeds.",
+  "calibration": "On development seed 101 only, choose the fixed multiplier whose realized reset count is closest to the candidate from [0.80, 0.85, 0.90, 0.95]; break ties toward 1. Report mismatch by layer and window.",
+  "cifar100_gate": {
+    "seeds": [101, 102, 103], "stages": 20, "classes_per_stage": 5,
+    "updates_per_stage": 50, "batch_size": 32, "learning_rate": 0.025,
+    "channels": [8, 16], "fc": [32], "momentum": 0.9,
+    "criterion": "Across the final five stages, incremental and fresh must each beat chance on all-seen validation accuracy, with finite loss and nonzero gradients. The mean paired fresh-minus-incremental new-class validation accuracy must exceed one percentage point in every seed. This compressed screen alone cannot establish loss on the published protocol.",
+    "cost": "6000 optimization steps for the paired screen, estimated 2-8 CPU minutes on this laptop; measure wall time.",
+    "head_policy": "Mask inactive logits and retain the output layer for all continual arms. Fresh starts reinitialize the complete model and optimizer at every stage."
+  }
+}

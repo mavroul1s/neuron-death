@@ -1,0 +1,25 @@
+{
+  "seeds": [
+    101,
+    102,
+    103
+  ],
+  "stages": 20,
+  "classes_per_stage": 5,
+  "updates_per_stage": 250,
+  "batch_size": 32,
+  "learning_rate": 0.025,
+  "channels": [
+    8,
+    16
+  ],
+  "fc": [
+    32
+  ],
+  "momentum": 0.9,
+  "criterion": "Across the final five stages, incremental and fresh must each beat chance on all-seen validation accuracy, with finite loss and nonzero gradients. The mean paired fresh-minus-incremental new-class validation accuracy must exceed one percentage point in every seed. This compressed screen alone cannot establish loss on the published protocol. Also report the mean fresh all-seen advantage above chance. A practically informative control must exceed chance by 3 pp in each late window (seed mean) and reach 25% within the five new classes. Treat bias against new classes separately from discrimination within them.",
+  "cost": "30,000 updates. The 6,000-update screen took 63.5 CPU wall seconds summed across seeds including validation. A linear upper planning estimate is about 5.3 minutes under the same load.",
+  "head_policy": "Mask inactive logits and retain the output layer for all continual arms. Fresh starts reinitialize the complete model and optimizer at every stage.",
+  "run_prefix": "revision_dev_cifar100_gate250",
+  "rationale": "After the 50-update screen, the fresh model was close to chance on late increments. Increase only the update budget fivefold for both arms. Retain all original results."
+}

@@ -498,6 +498,108 @@ def temporal_learning_features(
     return {"activity": activity, "update_ratio": update_ratio, "saliency": saliency}
 
 
+@torch.no_grad()
+def incoming_gradient_magnitudes(model) -> list:
+    """Per-unit mean |incoming weight gradient|, BEFORE recovery amplification.
+
+    This is the magnitude of the batch-averaged loss gradient, not the mean
+    magnitude of per-example gradients (which can differ through cancellation).
+    Bias is excluded. No layer-relative normalization is used here.
+    """
+    result = []
+    for li in range(model.n_hidden):
+        grad = model.incoming_linear(li).weight.grad
+        if grad is None:
+            raise RuntimeError("fuzzy SNR requires incoming gradients after backward")
+        magnitude = grad.detach().to(torch.float64).flatten(1).abs().mean(dim=1)
+        values = magnitude.cpu().numpy()
+        if not np.isfinite(values).all():
+            raise FloatingPointError("non-finite fuzzy SNR incoming gradient")
+        result.append(values)
+    return result
+
+
+def fuzzy_snr_thresholds(ages, base, short, long, ready, *, gain=0.5,
+                         min_age=100, max_age=20000, mode="fuzzy",
+                         constant_multiplier=1.0) -> dict:
+    """Proposed zero-order Sugeno controller; not a death probability.
+
+    Sugeno weighted-singleton inference follows the formulation documented at
+    https://www.mathworks.com/help/fuzzy/types-of-fuzzy-inference-systems.html.
+    The inputs, membership knots and four consequents below are OUR hypothesis,
+    not a published SNR rule. SNR's base percentile history remains independent.
+    """
+    ages, base, short, long = [np.asarray(x, dtype=np.float64)
+                              for x in (ages, base, short, long)]
+    ready = np.asarray(ready, dtype=bool)
+    if ages.ndim != 1 or any(x.shape != ages.shape for x in (base, short, long, ready)):
+        raise ValueError("fuzzy SNR feature shapes must be equal vectors")
+    if any(not np.isfinite(x).all() or (x < 0).any() for x in (ages, base, short, long)):
+        raise ValueError("fuzzy SNR features must be finite and nonnegative")
+    if (base <= 0).any() or not 0 < min_age <= max_age:
+        raise ValueError("fuzzy SNR thresholds must be positive")
+    if not np.isfinite(gain) or not 0 <= gain <= 1:
+        raise ValueError("fuzzy SNR gain must be in [0,1]")
+    if mode not in ("fuzzy", "crisp", "constant", "fuzzy_early", "age_only_early", "fuzzy_gradient_zero"):
+        raise ValueError("unknown fuzzy SNR inference mode")
+    if not np.isfinite(constant_multiplier) or not 0.5 <= constant_multiplier <= 1.5:
+        raise ValueError("invalid constant threshold multiplier")
+    age_ratio = ages / base  # examples / examples, never optimizer steps
+    # 0/0 means measured zero gradient history; missing observations use ready.
+    gradient_ratio = np.divide(short, long, out=np.zeros_like(short), where=long > 0)
+    overdue = np.clip(age_ratio - 0.5, 0, 1)  # shoulder knots 0.5 and 1.5
+    breakpoint = 0.0 if mode == "fuzzy_gradient_zero" else 0.1
+    learning = np.clip((gradient_ratio - breakpoint) / (1.0 - breakpoint), 0, 1)
+    if mode == "age_only_early":
+        # V7 ablation: keep age memberships but remove gradient protection.
+        learning = np.zeros_like(learning)
+    if mode == "crisp":
+        overdue = (overdue >= 0.5).astype(float)
+        learning = (learning >= 0.5).astype(float)
+    # Complete 2x2 rule base, product AND, weights sum to one everywhere.
+    weights = np.stack(((1-overdue)*(1-learning), overdue*(1-learning),
+                        (1-overdue)*learning, overdue*learning), axis=1)
+    # V7 changes only the learning consequents: retain baseline patience rather
+    # than extending it. This is a prospective hypothesis motivated by V6,
+    # not a change to the historical controller or its archived results.
+    consequents = ([1.0, 0.5, 1.0, 1.0] if mode in ("fuzzy_early", "age_only_early", "fuzzy_gradient_zero")
+                   else [1.0, 0.5, 1.5, 1.5])
+    raw_multiplier = weights @ np.array(consequents)
+    if mode == "constant":
+        raw_multiplier = np.full_like(base, constant_multiplier)
+    multiplier = 1 + gain * (raw_multiplier - 1)
+    multiplier = np.where(ready, multiplier, 1.0)
+    effective = np.clip(np.ceil(base * multiplier), min_age, max_age).astype(np.int64)
+    return dict(age_ratio=age_ratio, gradient_ratio=gradient_ratio,
+                overdue_membership=overdue, learning_membership=learning,
+                multiplier=multiplier, effective_threshold=effective,
+                ready=ready, selected=ages >= effective,
+                base_selected=ages >= base, rule_weights=weights,
+                short_gradient=short.copy(), long_gradient=long.copy())
+
+
+def fuzzy_threshold_rows(run_id, task_idx, step, ages, thresholds, monitor):
+    """Every selected unit plus periodic complete-layer snapshots, pre-reset."""
+    rows = []
+    snapshot = step % monitor.cfg.log_every == 0
+    for li, (age, base, d) in enumerate(zip(ages, thresholds, monitor.decisions)):
+        indices = np.arange(len(age)) if snapshot else np.flatnonzero(d["selected"])
+        for i in indices:
+            row = dict(run_id=run_id, task_idx=int(task_idx), step=int(step),
+                       layer_idx=li, neuron_idx=int(i), snapshot=bool(snapshot),
+                       age_examples=int(age[i]), base_threshold=int(base[i]))
+            for key in ("age_ratio", "gradient_ratio", "overdue_membership",
+                        "learning_membership", "multiplier", "short_gradient", "long_gradient"):
+                row[key] = float(d[key][i])
+            for key in ("ready", "selected", "base_selected"):
+                row[key] = bool(d[key][i])
+            row["effective_threshold"] = int(d["effective_threshold"][i])
+            for rule in range(4):
+                row[f"rule_{rule}_weight"] = float(d["rule_weights"][i, rule])
+            rows.append(row)
+    return rows
+
+
 def fuzzy_topsis_degree(
     activity_ema: np.ndarray,
     update_ema: np.ndarray,

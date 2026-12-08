@@ -24,6 +24,10 @@ become a schedule or a fixed fraction.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+import gzip
+import hashlib
+import json
+from pathlib import Path
 from typing import Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
@@ -34,12 +38,16 @@ from .probes import LayerProbe, ProbeConfig
 
 #: Recycling arms of the primary experiment (protocol §B.1).
 RECYCLE_KINDS = (
+    "cbp",
     "none",
     "redo",
     "random_matched",
     "inverse_matched",
     "snr",
     "snr_recovery",
+    "snr_dose_yoked",
+    "snr_fuzzy",
+    "snr_fuzzy_recovery",
     "regrama",
     "fuzzy",
     "fuzzy_trend",
@@ -48,6 +56,12 @@ RECYCLE_KINDS = (
     "fuzzy_budget",
     "fuzzy_budget_yoked_random",
 )
+
+# The SNR firing event is ``post_activation > 0``. These activations preserve
+# the sign of their pre-activation, so extending the already validated
+# ReLU/GELU controller to LeakyReLU and SiLU changes neither the firing rule nor
+# the fuzzy inputs. Bounded activations stay behind a separate calibration gate.
+FUZZY_SNR_ACTIVATIONS = ("relu", "leaky_relu", "gelu", "silu")
 
 
 # ---------------------------------------------------------------------------
@@ -242,7 +256,14 @@ class RecyclerConfig:
     # for the zeroed outgoing slice so the new feature reconnects sooner.
     recovery_boost: float = 1.0
     recovery_steps: int = 0
+    # Fixed per-step/per-layer reset cardinalities for the V5 dose control.
+    # The file is part of the frozen experiment bundle and its hash is pinned
+    # in that experiment's plan.
+    yoked_schedule_path: str = ""
+    replay_selection: str = "snr"
+    schedule_sha256: str = ""
     learning_degree: dict = field(default_factory=dict)
+    fuzzy_threshold: dict = field(default_factory=dict)
     # Opt-in for the new benchmark, applied identically to ALL its arms.
     # A later layer's incoming reset can otherwise overwrite an earlier
     # layer's zero outgoing slice at their intersection.
@@ -263,13 +284,30 @@ class RecyclerConfig:
             raise ValueError("snr_expansion_factor must be at least 1")
         if not 0 < self.snr_min_age <= self.snr_tau_max:
             raise ValueError("snr_min_age must be in [1, snr_tau_max]")
-        if self.kind == "snr_recovery":
+        if self.kind in ("snr_recovery", "snr_fuzzy_recovery") or (self.kind == "snr_dose_yoked" and self.recovery_steps > 0):
             if not np.isfinite(self.recovery_boost) or self.recovery_boost <= 1.0:
                 raise ValueError("snr_recovery recovery_boost must be finite and greater than one")
             if self.recovery_steps <= 0:
                 raise ValueError("snr_recovery recovery_steps must be positive")
         elif self.recovery_boost != 1.0 or self.recovery_steps != 0:
             raise ValueError("recovery parameters are only valid for snr_recovery")
+        if self.replay_selection not in ("snr", "random") or (
+                self.replay_selection == "random" and self.kind != "snr_dose_yoked"):
+            raise ValueError("random replay selection requires a dose-yoked control")
+        if self.schedule_sha256 and (
+            self.kind != "snr_dose_yoked" or len(self.schedule_sha256) != 64
+            or any(c not in "0123456789abcdef" for c in self.schedule_sha256)
+        ):
+            raise ValueError("schedule_sha256 must be a lowercase SHA-256 for a dose-yoked control")
+        if self.kind == "snr_dose_yoked" and not self.yoked_schedule_path:
+            raise ValueError("snr_dose_yoked requires yoked_schedule_path")
+        if self.kind != "snr_dose_yoked" and self.yoked_schedule_path:
+            raise ValueError("yoked_schedule_path is only valid for snr_dose_yoked")
+        if self.kind in ("snr_fuzzy", "snr_fuzzy_recovery"):
+            from .fuzzy_threshold import FuzzyThresholdConfig
+            self.fuzzy_threshold = vars(FuzzyThresholdConfig(**self.fuzzy_threshold)).copy()
+        elif self.fuzzy_threshold:
+            raise ValueError("fuzzy_threshold is only valid for fuzzy SNR arms")
 
     @classmethod
     def from_dict(cls, d: Optional[dict]) -> "RecyclerConfig":
@@ -288,12 +326,17 @@ class RecyclerConfig:
             snr_min_age=int(d.get("snr_min_age", 100)),
             recovery_boost=float(d.get("recovery_boost", 1.0)),
             recovery_steps=int(d.get("recovery_steps", 0)),
+            replay_selection=d.get("replay_selection", "snr"),
+            schedule_sha256=d.get("schedule_sha256", ""),
+            yoked_schedule_path=str(d.get("yoked_schedule_path", "")),
             learning_degree=dict(d.get("learning_degree", {})),
+            fuzzy_threshold=dict(d.get("fuzzy_threshold", {})),
             zero_outgoing_after_event=bool(d.get("zero_outgoing_after_event", False)),
         )
 
     def to_dict(self) -> dict:
         return {
+            **({"fuzzy_threshold": self.fuzzy_threshold} if self.fuzzy_threshold else {}),
             "kind": self.kind,
             "tau": self.tau,
             "freq": self.freq,
@@ -307,6 +350,9 @@ class RecyclerConfig:
             "snr_min_age": self.snr_min_age,
             "recovery_boost": self.recovery_boost,
             "recovery_steps": self.recovery_steps,
+            "yoked_schedule_path": self.yoked_schedule_path,
+            **({"replay_selection": "random"} if self.replay_selection == "random" else {}),
+            **({"schedule_sha256": self.schedule_sha256} if self.schedule_sha256 else {}),
             "learning_degree": self.learning_degree,
             "zero_outgoing_after_event": self.zero_outgoing_after_event,
         }
@@ -370,6 +416,10 @@ class Recycler:
         self._snr_pending: List[np.ndarray] = []
         self._recovery_until: List[np.ndarray] = []
         self.learning_monitor = None
+        self.threshold_monitor = None
+        if self.cfg.kind in ("snr_fuzzy", "snr_fuzzy_recovery"):
+            from .fuzzy_threshold import FuzzyThresholdConfig, FuzzyThresholdMonitor
+            self.threshold_monitor = FuzzyThresholdMonitor(FuzzyThresholdConfig(**cfg.fuzzy_threshold))
         self._yoked_schedule: Dict[int, Dict[int, int]] = {}
 
     @property
@@ -386,16 +436,32 @@ class Recycler:
             )
         if self.cfg.kind in ("fuzzy_v2_yoked_random", "fuzzy_budget_yoked_random"):
             return step in self._yoked_schedule
-        if self.cfg.kind in ("snr", "snr_recovery"):
+        if self.cfg.kind in ("snr", "snr_recovery", "snr_fuzzy", "snr_fuzzy_recovery"):
             return step > 0 and any(np.any(mask) for mask in self._snr_pending)
-        return self.enabled and step > 0 and step % self.cfg.freq == 0
+        if self.cfg.kind == "snr_dose_yoked":
+            return step in self._yoked_schedule
+        return self.cfg.kind != "cbp" and self.enabled and step > 0 and step % self.cfg.freq == 0
 
     @property
     def needs_training_activations(self) -> bool:
         """Whether the training forward must expose hidden activations."""
-        return self.cfg.kind in ("snr", "snr_recovery")
+        return self.cfg.kind in ("snr", "snr_recovery", "snr_dose_yoked", "snr_fuzzy", "snr_fuzzy_recovery")
 
     def initialize_learning_monitor(self, model) -> None:
+        if self.threshold_monitor is not None:
+            # Existing configs remain MLP-only. V10 explicitly opts into CNN
+            # channels after slice/recovery tests and a separate health gate.
+            # Normalized, bounded-activation and dropout extensions stay gated.
+            if (getattr(model, "activation_name", None) not in FUZZY_SNR_ACTIVATIONS
+                    or (not self.threshold_monitor.cfg.allow_convolutional
+                        and any(model.incoming_linear(li).weight.ndim != 2 for li in range(model.n_hidden)))
+                    or getattr(model, "norm_name", "none") != "none"
+                    or getattr(model, "dropout_p", 0.0) != 0.0):
+                allowed = ", ".join(FUZZY_SNR_ACTIVATIONS)
+                raise ValueError(
+                    f"fuzzy SNR requires a plain MLP with one of [{allowed}], "
+                    "without normalization or dropout"
+                )
         if self.cfg.kind not in ("fuzzy", "fuzzy_trend", "fuzzy_v2", "fuzzy_budget"):
             return
 
@@ -435,6 +501,47 @@ class Recycler:
         expected = set(range(len(widths)))
         if not schedule or any(set(layers) != expected for layers in schedule.values()):
             raise ValueError("fuzzy V2 yoked schedule is empty or incomplete")
+        self._yoked_schedule = schedule
+
+    def load_snr_dose_yoked_schedule(self, path, widths: Sequence[int]) -> None:
+        """Load frozen RA-SNR event times and per-layer cardinalities.
+
+        The control keeps SNR's own inter-firing-age ranking but receives the
+        exact reset dose of the paired RA-SNR run.  This tests whether RA-SNR's
+        held-out gain can be explained by its 6.7% higher realised reset count.
+        Selected identities are deliberately recomputed because the two model
+        trajectories differ; only the schedule and dose are yoked.
+        """
+        if self.cfg.kind != "snr_dose_yoked":
+            return
+        path = Path(path)
+        if self.cfg.schedule_sha256 and hashlib.sha256(path.read_bytes()).hexdigest() != self.cfg.schedule_sha256:
+            raise ValueError("dose-yoked schedule SHA-256 mismatch")
+        opener = gzip.open if path.suffix == ".gz" else open
+        with opener(path, "rt", encoding="utf-8") as handle:
+            payload = json.load(handle)
+        expected_widths = [int(width) for width in widths]
+        if payload.get("widths") != expected_widths:
+            raise ValueError("SNR dose-yoked schedule widths do not match the model")
+        schedule: Dict[int, Dict[int, int]] = {}
+        previous_step = 0
+        for item in payload.get("events", []):
+            step = int(item[0])
+            counts = [int(value) for value in item[1]]
+            if step <= previous_step or len(counts) != len(expected_widths):
+                raise ValueError("invalid SNR dose-yoked event grid")
+            if any(k < 0 or k > width for k, width in zip(counts, expected_widths)):
+                raise ValueError("invalid SNR dose-yoked cardinality")
+            if sum(counts) <= 0:
+                raise ValueError("SNR dose-yoked events must contain at least one reset")
+            schedule[step] = {layer: k for layer, k in enumerate(counts)}
+            previous_step = step
+        if not schedule:
+            raise ValueError("SNR dose-yoked schedule is empty")
+        declared_total = int(payload.get("total_resets", -1))
+        actual_total = sum(sum(layers.values()) for layers in schedule.values())
+        if declared_total != actual_total:
+            raise ValueError("SNR dose-yoked schedule total does not match its manifest")
         self._yoked_schedule = schedule
 
     def needs_learning_observation(self, step: int) -> bool:
@@ -483,7 +590,7 @@ class Recycler:
         at least one spatial position) in the mini-batch.  A non-firing unit's
         age increases by the number of examples in that mini-batch.
         """
-        if self.cfg.kind not in ("snr", "snr_recovery"):
+        if self.cfg.kind not in ("snr", "snr_recovery", "snr_dose_yoked", "snr_fuzzy", "snr_fuzzy_recovery"):
             return
         widths = [int(probes.as_unit_matrix(p).shape[1]) for p in posts]
         if not self._snr_ages:
@@ -500,9 +607,22 @@ class Recycler:
             ages[~fired] += int(post.shape[0])
             self._snr_pending[layer_idx] = ages >= self._snr_thresholds[layer_idx]
 
+    def observe_threshold_gradients(self, model, step: int, task_idx: int) -> list:
+        """Called after backward, before any recovery boost or optimizer step."""
+        if self.threshold_monitor is None:
+            return []
+        if not self._snr_ages:
+            raise RuntimeError("fuzzy SNR requires the training activation observation first")
+        self.threshold_monitor.observe(model, self._snr_ages, self._snr_thresholds,
+                                       self.cfg.snr_min_age, self.cfg.snr_tau_max)
+        self._snr_pending = [d["selected"].copy() for d in self.threshold_monitor.decisions]
+        return probes.fuzzy_threshold_rows(self.run_id, task_idx, step,
+                                          self._snr_ages, self._snr_thresholds,
+                                          self.threshold_monitor)
+
     def end_task(self, task_idx: int) -> None:
         """Update SNR's neuron-specific thresholds at the official cadence."""
-        if self.cfg.kind not in ("snr", "snr_recovery") or not self._snr_ages:
+        if self.cfg.kind not in ("snr", "snr_recovery", "snr_dose_yoked", "snr_fuzzy", "snr_fuzzy_recovery") or not self._snr_ages:
             return
         if (int(task_idx) + 1) % self.cfg.snr_update_every_tasks != 0:
             return
@@ -540,7 +660,7 @@ class Recycler:
     @torch.no_grad()
     def mark_recovery(self, layer_idx: int, selected: np.ndarray, step: int) -> None:
         """Start the post-reset reconnection window for RA-SNR units."""
-        if self.cfg.kind != "snr_recovery" or selected.size == 0:
+        if self.cfg.kind not in ("snr_recovery", "snr_fuzzy_recovery", "snr_dose_yoked") or selected.size == 0 or self.cfg.recovery_steps == 0:
             return
         self._recovery_until[layer_idx][selected] = int(step) + self.cfg.recovery_steps
 
@@ -553,7 +673,7 @@ class Recycler:
         accelerates reconnection of that outgoing slice.  Untouched gradients
         and standard SNR follow their established execution path exactly.
         """
-        if self.cfg.kind != "snr_recovery" or not self._recovery_until:
+        if self.cfg.kind not in ("snr_recovery", "snr_fuzzy_recovery", "snr_dose_yoked") or not self._recovery_until or self.cfg.recovery_steps == 0:
             return
         factor = self.cfg.recovery_boost
         for layer_idx, until in enumerate(self._recovery_until):
@@ -662,13 +782,24 @@ class Recycler:
                         np.int64
                     )
                     selection_metric = "grama_gradient"
-                elif self.cfg.kind in ("snr", "snr_recovery"):
+                elif self.cfg.kind in ("snr", "snr_recovery", "snr_fuzzy", "snr_fuzzy_recovery"):
                     selected = np.flatnonzero(self._snr_pending[layer_idx]).astype(
                         np.int64
                     )
                     method_scores = self._snr_ages[layer_idx].astype(np.float64)
                     method_threshold = float("nan")  # neuron-specific thresholds
                     selection_metric = "snr_inter_firing_age"
+                elif self.cfg.kind == "snr_dose_yoked":
+                    k = self._yoked_schedule[int(step)][layer_idx]
+                    ages = self._snr_ages[layer_idx].astype(np.float64)
+                    thresholds = self._snr_thresholds[layer_idx].astype(np.float64)
+                    method_scores = ages / thresholds
+                    order = (self._select_rng.permutation(scores.size) if self.cfg.replay_selection == "random"
+                             else np.argsort(-method_scores, kind="stable"))
+                    selected = np.sort(order[:k]).astype(np.int64)
+                    method_threshold = float("nan")
+                    selection_metric = ("random_dose_yoked" if self.cfg.replay_selection == "random"
+                                        else "snr_age_ratio_ra_dose_yoked")
                 else:
                     selected, dormant = select_recycle_indices(
                         self.cfg.kind, scores, self.cfg.tau, self._select_rng
@@ -699,8 +830,11 @@ class Recycler:
                         float(scores[dormant].mean()) if dormant.size else float("nan")
                     ),
                 }
-                if self.cfg.kind in ("snr", "snr_recovery"):
+                if self.cfg.kind in ("snr", "snr_recovery", "snr_dose_yoked", "snr_fuzzy", "snr_fuzzy_recovery"):
                     thresholds = self._snr_thresholds[layer_idx]
+                    if self.threshold_monitor is not None:
+                        thresholds = self.threshold_monitor.decisions[layer_idx]["effective_threshold"]
+                        row["selection_metric"] = "fuzzy_snr_inter_firing_age"
                     row.update(
                         {
                             "snr_eta": self.cfg.snr_eta,
@@ -730,7 +864,7 @@ class Recycler:
                     optimizer=optimizer,
                     reset_optimizer_state=self.cfg.reset_optimizer_state,
                 )
-                if self.cfg.kind in ("snr", "snr_recovery") and selected.size:
+                if self.cfg.kind in ("snr", "snr_recovery", "snr_dose_yoked", "snr_fuzzy", "snr_fuzzy_recovery") and selected.size:
                     ages = self._snr_ages[layer_idx]
                     mask = np.zeros(ages.size, dtype=bool)
                     mask[selected] = True
@@ -740,6 +874,8 @@ class Recycler:
                     ages[selected] = 0
                     self._snr_pending[layer_idx][selected] = False
                     self.mark_recovery(layer_idx, selected, step)
+                    if self.threshold_monitor is not None:
+                        self.threshold_monitor.reset(layer_idx, selected)
                 result.recycled[layer_idx] = selected
 
             if self.cfg.zero_outgoing_after_event:
@@ -771,7 +907,7 @@ class Recycler:
             "weight_gen": self._weight_gen.get_state(),
             "select_rng": self._select_rng.bit_generator.state,
         }
-        if self.cfg.kind in ("snr", "snr_recovery"):
+        if self.cfg.kind in ("snr", "snr_recovery", "snr_dose_yoked", "snr_fuzzy", "snr_fuzzy_recovery"):
             state["snr"] = {
                 "ages": self._snr_ages,
                 "thresholds": self._snr_thresholds,
@@ -781,6 +917,8 @@ class Recycler:
             }
         if self.learning_monitor is not None:
             state["learning_degree"] = self.learning_monitor.state_dict()
+        if self.threshold_monitor is not None:
+            state["fuzzy_threshold"] = self.threshold_monitor.state_dict()
         return state
 
     def load_state_dict(self, state: dict) -> None:
@@ -810,6 +948,11 @@ class Recycler:
                                        for x in self._snr_ages]
                 )
             ]
+        if self.threshold_monitor is not None:
+            if snr is None or "fuzzy_threshold" not in state:
+                raise RuntimeError("fuzzy SNR checkpoint is missing its threshold state")
+            self.threshold_monitor.load_state_dict(state["fuzzy_threshold"],
+                                                  [len(a) for a in self._snr_ages])
 
 
 # ---------------------------------------------------------------------------
