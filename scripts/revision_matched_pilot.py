@@ -80,17 +80,29 @@ def report(root, plan, calibration):
             windows = pd.cut(events.task_idx, bins=[-1,start-1,stop], labels=["before_late","late"])
             for (layer, window), rows in events.groupby(["layer_idx", windows], observed=True):
                 doses.append(dict(seed=seed, arm=arm, layer=int(layer), window=window, resets=int(rows.k.sum())))
-    target = np.stack(outcomes.pop("candidate"))
-    contrasts = {}
-    for arm, scores in outcomes.items():
-        comparator = np.stack(scores)
-        raw = bootstrap_contrast([target, comparator], [1,-1], confidence=.95,
-                                 n_bootstrap=10000, seed=111, scale=100)
-        contrasts[arm] = dict(point=raw["point"], lo=raw["ci_lo"], hi=raw["ci_hi"],
-            per_seed_pp={str(s): float(100*(iqm(a)-iqm(b)))
-                         for s,a,b in zip(plan["seeds"], target, comparator)})
+    matrices = {arm: np.stack(scores) for arm, scores in outcomes.items()}
+    candidate = {
+        arm: contrast(matrices["candidate"], scores, plan["seeds"])
+        for arm, scores in matrices.items() if arm != "candidate"
+    }
+    original_controls = ("none", "snr", "cbp", "age", "recovery", "fixed75", calibration["chosen"])
+    original = {
+        arm: contrast(matrices["full"], matrices[arm], plan["seeds"])
+        for arm in original_controls
+    }
+    replay = contrast(matrices["replay_snr"], matrices["replay_random"], plan["seeds"])
     return dict(calibration=calibration, late_window=plan["late_window"], runs=metrics,
-                reset_doses=doses, heldout_candidate_minus=contrasts)
+                reset_doses=doses, heldout_candidate_minus=candidate,
+                heldout_original_minus=original, heldout_snr_replay_minus_random_replay=replay)
+
+
+def contrast(target, comparator, seeds):
+    raw = bootstrap_contrast([target, comparator], [1,-1], confidence=.95,
+                             n_bootstrap=10000, seed=111, scale=100)
+    return dict(point=raw["point"], lo=raw["ci_lo"], hi=raw["ci_hi"],
+                per_seed_pp={str(s): float(100*(iqm(a)-iqm(b)))
+                             for s,a,b in zip(seeds, target, comparator)})
+
 
 
 def main():

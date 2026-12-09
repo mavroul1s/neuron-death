@@ -6,11 +6,12 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from src.analysis.stats import iqm
 from src.config import hashable_config
 
 
 def fashion_screen(root, plan):
+    from src.analysis.stats import iqm
+
     start, stop = plan["late_window"]
     rows = []
     for seed in plan["seeds"]:
