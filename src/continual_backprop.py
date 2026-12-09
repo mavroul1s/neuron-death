@@ -7,10 +7,13 @@ class ContinualBackprop:
         from lop.algos.gnt import GnT
 
         # GnT indexes alternating affine/activation modules, ending in logits.
-        if (model.activation_name != "relu" or model.norm_name != "none"
+        # Upstream GnT takes this parameter to compute reset bounds. This MLP
+        # initializes GELU with the same Kaiming gain as ReLU.
+        allowed = ("relu", "gelu") if settings.get("allow_gelu", False) else ("relu",)
+        if (model.activation_name not in allowed or model.norm_name != "none"
                 or model.dropout_p or any(layer.weight.ndim != 2 for layer in model.linears)
                 or not isinstance(optimizer, torch.optim.SGD)):
-            raise ValueError("the reference MLP adapter requires a plain ReLU MLP and SGD")
+            raise ValueError("CBP requires a plain MLP, SGD and a supported activation")
         net = []
         for layer in model.linears[:-1]:
             net.extend((layer, model.act))

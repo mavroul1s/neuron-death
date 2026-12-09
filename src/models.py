@@ -420,7 +420,7 @@ class SmallCNN(nn.Module):
         )
         self.conv_norms = nn.ModuleList(
             [
-                nn.Identity() if norm in ("none", None) else make_norm(norm, c)
+                nn.Identity() if norm in ("none", None) else nn.BatchNorm2d(c)
                 if norm == "batch"
                 else nn.GroupNorm(1, c)
                 for c in self.channels

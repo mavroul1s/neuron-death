@@ -7,6 +7,8 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
+import torch
+
 from src.config import assert_config_unchanged, resolve_config
 from src.train import Trainer
 
@@ -43,12 +45,18 @@ def replay_manifest(directory, widths):
 
 def config(plan, dataset, seed, arm, cache, root):
     name = "mnist" if dataset == "mnist" else "fashion_mnist"
-    prefix = f"revision_dev_{name}"
+    prefix = plan.get("run_prefix", f"revision_dev_{name}")
     recycle = dict(kind="snr", zero_outgoing_after_event=True)
-    if arm in ("none", "cbp", "redo", "regrama"):
+    if arm == "fresh":
+        recycle.update(kind="none")
+    elif arm.startswith("fixed") and arm[5:].isdigit() and not 75 <= int(arm[5:]) <= 100:
+        raise ValueError(f"Fixed threshold multiplier for {arm} must be in [0.75, 1]")
+    elif arm in ("none", "cbp", "redo", "regrama"):
         recycle.update(kind=arm)
         if arm in ("redo", "regrama"):
             recycle["tau"] = 0.1 if arm == "redo" else 0.01
+        if arm == "cbp" and dataset == "fashion":
+            recycle["allow_gelu"] = True
     elif arm in ("cbp_dose", "redo_short", "regrama_short"):
         comparison = json.loads(PLAN.with_name("comparator_diagnostics.json").read_text())
         method = arm.split("_", 1)[0]
@@ -60,7 +68,7 @@ def config(plan, dataset, seed, arm, cache, root):
             recycle.update(freq=settings["frequency"], tau=settings["tau"])
     elif arm in ("full", "candidate", "age", "fuzzy_only") or arm.startswith("fixed"):
         mode = {"age": "age_only_early", "candidate": "fuzzy_gradient_zero"}.get(arm, "fuzzy_early")
-        settings = dict(mode=mode, log_every=1, gain=0.5)
+        settings = dict(mode=mode, log_every=plan.get("decision_log_every", 1), gain=0.5)
         if arm.startswith("fixed"):
             multiplier = int(arm.removeprefix("fixed")) / 100
             settings.update(mode="constant", constant_multiplier=2 * multiplier - 1)
@@ -78,32 +86,50 @@ def config(plan, dataset, seed, arm, cache, root):
     if recycle["kind"] in ("snr_fuzzy_recovery", "snr_recovery", "snr_dose_yoked"):
         boost, steps = plan["recovery"]
         recycle.update(recovery_boost=boost, recovery_steps=steps)
+    fresh_note = {"notes": "Fresh-start diagnostic: restore initial model and clear optimizer state at every task."} if arm == "fresh" else {}
     return resolve_config(dict(run_id=f"{prefix}_{arm}_s{seed}", seed=seed, device="cpu",
         data=dict(name=f"permuted_{name}", root=str(cache), n_tasks=plan["tasks"],
-                  batch_size=plan["batch_size"]), probe=dict(n_probe=128),
+                  batch_size=plan["batch_size"]), probe=dict(n_probe=plan.get("probe_examples", 128)),
         model=dict(hidden_dims=plan["widths"], activation="relu" if dataset=="mnist" else "gelu"),
         optim=dict(lr=plan[f"{dataset}_lr"], momentum=.9), recycling=recycle,
-        checkpoint=dict(every_tasks=4, keep_last=1)))
+        checkpoint=dict(every_tasks=4, keep_last=1), **fresh_note))
+
+
+
+class FreshStartTrainer(Trainer):
+    """Run the same task stream from the same model initialization each task."""
+    def setup(self):
+        super().setup()
+        self.initial_state = {key: value.detach().clone()
+                              for key, value in self.model.state_dict().items()}
+
+    def _run_task(self, task_idx):
+        with torch.no_grad():
+            self.model.load_state_dict(self.initial_state)
+        self.optimizer.state.clear()
+        super()._run_task(task_idx)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--data", type=Path, default=Path("data"))
     parser.add_argument("--root", type=Path, default=Path("runs/revision"))
+    parser.add_argument("--plan", type=Path, default=PLAN)
     parser.add_argument("--dataset", choices=["fashion","mnist"], default="mnist")
     parser.add_argument("--arms", nargs="+", required=True)
-    parser.add_argument("--seeds", nargs="+", type=int, default=[101,102,103])
+    parser.add_argument("--seeds", nargs="+", type=int)
     args = parser.parse_args()
-    plan = json.loads(PLAN.read_text())
+    plan = json.loads(args.plan.read_text())
     cache = args.root / "subset"
     filename = ("mnist" if args.dataset == "mnist" else "fashion_mnist") + ".npz"
     prepare_subset(args.data, cache, filename, plan)
-    for seed in args.seeds:
+    for seed in args.seeds or plan["seeds"]:
         if seed not in plan["seeds"]:
             raise ValueError("Development runner accepts development seeds only")
         for arm in args.arms:
             cfg = config(plan,args.dataset,seed,arm,cache,args.root)
-            trainer = Trainer(cfg, args.root)
+            trainer_type = FreshStartTrainer if arm == "fresh" else Trainer
+            trainer = trainer_type(cfg, args.root)
             summary = trainer.run_dir / "summary.json"
             if summary.exists() and json.loads(summary.read_text())["status"] == "complete":
                 assert_config_unchanged(cfg, trainer.run_dir)
