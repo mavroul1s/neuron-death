@@ -140,6 +140,43 @@ def test_zero_gain_training_is_bit_identical_to_existing_snr(tiny_mnist_root, tm
     assert_tables_equal(a, b, ["tasks", "neurons", "recycling"])
 
 
+def test_count_only_logging_preserves_fuzzy_training(tiny_mnist_root, tmp_path):
+    full = Trainer(training_cfg(tiny_mnist_root, "full_log"), runs_root=tmp_path).run()
+    cfg = training_cfg(tiny_mnist_root, "count_log")
+    cfg["recycling"]["event_composition"] = False
+    counts = Trainer(cfg, runs_root=tmp_path).run()
+
+    assert_tables_equal(full, counts, ["tasks", "neurons", "fuzzy_threshold"])
+    columns = ["event_idx", "step", "task_idx", "layer_idx", "k"]
+    expected = pd.read_parquet(full / "recycling.parquet", columns=columns)
+    actual = pd.read_parquet(counts / "recycling.parquet", columns=columns)
+    assert expected.k.sum() > 0
+    pd.testing.assert_frame_equal(expected, actual, check_exact=True)
+
+
+@pytest.mark.parametrize("selection", ["snr", "random"])
+def test_count_only_logging_preserves_replay_training(tiny_mnist_root, tmp_path, selection):
+    import hashlib
+
+    schedule = tmp_path / "replay.json"
+    schedule.write_bytes(b'{"widths":[8,8],"events":[[2,[2,1]],[9,[1,3]]],"total_resets":7}')
+    recycling = dict(kind="snr_dose_yoked", recovery_steps=3, recovery_boost=2,
+                     replay_selection=selection, zero_outgoing_after_event=True,
+                     yoked_schedule_path=str(schedule),
+                     schedule_sha256=hashlib.sha256(schedule.read_bytes()).hexdigest())
+    full_cfg = _cfg(tiny_mnist_root, "full_replay", recycling=recycling)
+    count_cfg = _cfg(tiny_mnist_root, "count_replay", recycling={**recycling, "event_composition": False})
+    full = Trainer(full_cfg, runs_root=tmp_path).run()
+    counts = Trainer(count_cfg, runs_root=tmp_path).run()
+
+    assert_tables_equal(full, counts, ["tasks", "neurons"])
+    columns = ["step", "layer_idx", "k"]
+    actual = pd.read_parquet(counts / "recycling.parquet", columns=columns)
+    expected = pd.read_parquet(full / "recycling.parquet", columns=columns)
+    pd.testing.assert_frame_equal(actual, expected, check_exact=True)
+    assert list(actual.itertuples(index=False, name=None)) == [(2, 0, 2), (2, 1, 1), (9, 0, 1), (9, 1, 3)]
+
+
 def test_checkpoint_resume_matches_full_run_and_diagnostics(tiny_mnist_root, tmp_path):
     a = Trainer(training_cfg(tiny_mnist_root, "clean"), runs_root=tmp_path).run()
     killed = InterruptingTrainer(training_cfg(tiny_mnist_root, "resume"), runs_root=tmp_path)

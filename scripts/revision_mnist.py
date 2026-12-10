@@ -1,4 +1,4 @@
-"""Small paired development trajectories on a reproducible subset of real examples."""
+"""Paired revision trajectories on a reproducible subset of real examples."""
 import argparse
 import hashlib
 import json
@@ -23,6 +23,17 @@ def prepare_subset(source, cache, filename, plan):
         indices = rng.permutation(len(data["x_train"]))[:plan["examples_per_task"]]
         arrays = {key: data[key][indices] if key.endswith("train") else data[key]
                   for key in ("x_train", "y_train", "x_test", "y_test")}
+    exclusions = plan.get("prior_probe_exclusions")
+    if exclusions:
+        from src.data import _SALT_PROBE
+
+        n_test = len(arrays["y_test"])
+        keep = np.ones(n_test, dtype=bool)
+        for seed in exclusions["seeds"]:
+            probe_rng = np.random.default_rng([seed, _SALT_PROBE])
+            keep[probe_rng.choice(n_test, exclusions["size"], replace=False)] = False
+        for key in ("x_test", "y_test"):
+            arrays[key] = arrays[key][keep]
     if target.exists():
         with np.load(target, allow_pickle=False) as previous:
             if any(not np.array_equal(a, previous[k]) for k, a in arrays.items()):
@@ -75,7 +86,8 @@ def config(plan, dataset, seed, arm, cache, root):
         recycle.update(kind="snr_fuzzy" if arm == "fuzzy_only" else "snr_fuzzy_recovery",
                        fuzzy_threshold=settings)
     elif arm.startswith("replay_") and arm[7:] in ("snr", "random"):
-        donor = root / f"{prefix}_candidate_s{seed}"
+        donor_arm = plan.get("replay_donor", "candidate")
+        donor = root / f"{prefix}_{donor_arm}_s{seed}"
         path = replay_manifest(donor, plan["widths"])
         recycle.update(kind="snr_dose_yoked", replay_selection=arm[7:],
                        yoked_schedule_path=str(path), schedule_sha256=hashlib.sha256(path.read_bytes()).hexdigest())
@@ -86,6 +98,8 @@ def config(plan, dataset, seed, arm, cache, root):
     if recycle["kind"] in ("snr_fuzzy_recovery", "snr_recovery", "snr_dose_yoked"):
         boost, steps = plan["recovery"]
         recycle.update(recovery_boost=boost, recovery_steps=steps)
+    if plan.get("event_composition") is False and recycle["kind"].startswith("snr"):
+        recycle["event_composition"] = False
     fresh_note = {"notes": "Fresh-start diagnostic: restore initial model and clear optimizer state at every task."} if arm == "fresh" else {}
     return resolve_config(dict(run_id=f"{prefix}_{arm}_s{seed}", seed=seed, device="cpu",
         data=dict(name=f"permuted_{name}", root=str(cache), n_tasks=plan["tasks"],
@@ -122,10 +136,13 @@ def main():
     plan = json.loads(args.plan.read_text())
     cache = args.root / "subset"
     filename = ("mnist" if args.dataset == "mnist" else "fashion_mnist") + ".npz"
+    expected_hash = plan.get("input_sha256")
+    if expected_hash and hashlib.sha256((args.data / filename).read_bytes()).hexdigest() != expected_hash:
+        raise ValueError(f"Input SHA-256 mismatch for {filename}")
     prepare_subset(args.data, cache, filename, plan)
     for seed in args.seeds or plan["seeds"]:
         if seed not in plan["seeds"]:
-            raise ValueError("Development runner accepts development seeds only")
+            raise ValueError("Seed must be declared in the selected plan")
         for arm in args.arms:
             cfg = config(plan,args.dataset,seed,arm,cache,args.root)
             trainer_type = FreshStartTrainer if arm == "fresh" else Trainer

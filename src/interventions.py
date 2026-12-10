@@ -244,6 +244,7 @@ class RecyclerConfig:
     score_batch_size: int = 64  # Sokar et al.'s default
     reset_optimizer_state: bool = True
     composition_on_reference: bool = True
+    event_composition: bool = True
     # SNR implementation defaults from the authors' official Permuted-MNIST
     # Colab. eta is the upper-tail rejection probability, so the corresponding
     # inter-firing-time percentile is 1 - eta.
@@ -272,6 +273,9 @@ class RecyclerConfig:
     def __post_init__(self):
         if self.kind not in RECYCLE_KINDS:
             raise ValueError(f"unknown recycling kind {self.kind!r}; known: {RECYCLE_KINDS}")
+        if not self.event_composition and self.kind not in (
+                "snr", "snr_recovery", "snr_fuzzy", "snr_fuzzy_recovery", "snr_dose_yoked"):
+            raise ValueError("count-only logging requires an SNR-family reset policy")
         if self.freq <= 0:
             raise ValueError("recycling freq must be positive")
         if not 0.0 < self.snr_eta < 1.0:
@@ -319,6 +323,7 @@ class RecyclerConfig:
             score_batch_size=int(d.get("score_batch_size", 64)),
             reset_optimizer_state=bool(d.get("reset_optimizer_state", True)),
             composition_on_reference=bool(d.get("composition_on_reference", True)),
+            event_composition=bool(d.get("event_composition", True)),
             snr_eta=float(d.get("snr_eta", 0.08)),
             snr_tau_max=int(d.get("snr_tau_max", 20_000)),
             snr_update_every_tasks=int(d.get("snr_update_every_tasks", 16)),
@@ -343,6 +348,7 @@ class RecyclerConfig:
             "score_batch_size": self.score_batch_size,
             "reset_optimizer_state": self.reset_optimizer_state,
             "composition_on_reference": self.composition_on_reference,
+            **({"event_composition": False} if not self.event_composition else {}),
             "snr_eta": self.snr_eta,
             "snr_tau_max": self.snr_tau_max,
             "snr_update_every_tasks": self.snr_update_every_tasks,
@@ -727,34 +733,40 @@ class Recycler:
         was_training = model.training
         model.eval()
         try:
-            # 1. Scores, from the 64-example batch (Sokar Algorithm 1).
-            _, _, score_posts = model.forward_with_activations(score_x)
-            # as_unit_matrix folds a conv layer's (N, C, H, W) to (N*H*W, C) so
-            # the unit is the channel. Without it a conv layer yields C*H*W
-            # "units" and every index downstream is meaningless.
-            layer_scores = [
-                probes.sokar_scores(
-                    probes.mean_abs_activation(probes.as_unit_matrix(p))
+            if self.cfg.event_composition:
+                # 1. Scores, from the 64-example batch (Sokar Algorithm 1).
+                _, _, score_posts = model.forward_with_activations(score_x)
+                # as_unit_matrix folds a conv layer's (N, C, H, W) to (N*H*W, C) so
+                # the unit is the channel. Without it a conv layer yields C*H*W
+                # "units" and every index downstream is meaningless.
+                layer_scores = [
+                    probes.sokar_scores(
+                        probes.mean_abs_activation(probes.as_unit_matrix(p))
+                    )
+                    .cpu()
+                    .numpy()
+                    for p in score_posts
+                ]
+                grama_scores = (
+                    self._grama_scores(model) if self.cfg.kind == "regrama" else None
                 )
-                .cpu()
-                .numpy()
-                for p in score_posts
-            ]
-            grama_scores = (
-                self._grama_scores(model) if self.cfg.kind == "regrama" else None
-            )
 
-            # 2. Composition, from the full probe batch, BEFORE any weights move.
-            # compute_erank=False: the composition table does not use effective
-            # rank, and the SVD dominates probe cost.
-            cur_probes = probes.probe_model(
-                model, probe_x, self.probe_cfg, compute_erank=False
-            )
-            ref_probes = (
-                probes.probe_model(model, ref_x, self.probe_cfg, compute_erank=False)
-                if (ref_x is not None and self.cfg.composition_on_reference)
-                else None
-            )
+                # 2. Composition, from the full probe batch, BEFORE any weights move.
+                # compute_erank=False: the composition table does not use effective
+                # rank, and the SVD dominates probe cost.
+                cur_probes = probes.probe_model(
+                    model, probe_x, self.probe_cfg, compute_erank=False
+                )
+                ref_probes = (
+                    probes.probe_model(model, ref_x, self.probe_cfg, compute_erank=False)
+                    if (ref_x is not None and self.cfg.composition_on_reference)
+                    else None
+                )
+
+            else:
+                # These policies select from age/threshold state or replay counts.
+                layer_scores = [np.full(width, np.nan) for width in model.hidden_dims]
+                cur_probes = ref_probes = grama_scores = None
 
             result = EventResult(event_idx=self.event_idx, step=step, task_idx=task_idx)
 
@@ -804,55 +816,60 @@ class Recycler:
                     selected, dormant = select_recycle_indices(
                         self.cfg.kind, scores, self.cfg.tau, self._select_rng
                     )
-                comp = probes.composition(cur_probes[layer_idx], selected)
-                row = {
-                    "run_id": self.run_id,
-                    "event_idx": self.event_idx,
-                    "step": step,
-                    "task_idx": task_idx,
-                    "arm": self.cfg.kind,
-                    "layer_idx": layer_idx,
-                    "tau": self.cfg.tau,
-                    "k": comp.k,
-                    "n_neurons": int(scores.size),
-                    "n_dormant": int(dormant.size),
-                    "score_batch_size": int(score_x.shape[0]),
-                    "selection_metric": selection_metric,
-                    "selection_threshold": method_threshold,
-                    "mean_selection_score_selected": (
-                        float(method_scores[selected].mean())
-                        if selected.size else float("nan")
-                    ),
-                    # Mean Sokar score over the *dormant* set on the selection
-                    # batch, for reference; the headline number is the mean
-                    # score of the neurons actually recycled, below.
-                    "mean_sokar_score_dormant_scorebatch": (
-                        float(scores[dormant].mean()) if dormant.size else float("nan")
-                    ),
-                }
-                if self.cfg.kind in ("snr", "snr_recovery", "snr_dose_yoked", "snr_fuzzy", "snr_fuzzy_recovery"):
-                    thresholds = self._snr_thresholds[layer_idx]
-                    if self.threshold_monitor is not None:
-                        thresholds = self.threshold_monitor.decisions[layer_idx]["effective_threshold"]
-                        row["selection_metric"] = "fuzzy_snr_inter_firing_age"
-                    row.update(
-                        {
-                            "snr_eta": self.cfg.snr_eta,
-                            "snr_mean_threshold_selected": (
-                                float(thresholds[selected].mean())
-                                if selected.size else float("nan")
-                            ),
-                            "snr_min_threshold_layer": int(thresholds.min()),
-                            "snr_max_threshold_layer": int(thresholds.max()),
-                            "recovery_boost": float(self.cfg.recovery_boost),
-                            "recovery_steps": int(self.cfg.recovery_steps),
-                        }
-                    )
-                row.update(comp.as_dict())
-                if ref_probes is not None:
-                    row.update(
-                        probes.composition(ref_probes[layer_idx], selected).as_dict("_ref")
-                    )
+                if cur_probes is None:
+                    row = dict(run_id=self.run_id, event_idx=self.event_idx, step=step,
+                               task_idx=task_idx, layer_idx=layer_idx, arm=self.cfg.kind,
+                               k=int(selected.size), selection_metric=selection_metric)
+                else:
+                    comp = probes.composition(cur_probes[layer_idx], selected)
+                    row = {
+                        "run_id": self.run_id,
+                        "event_idx": self.event_idx,
+                        "step": step,
+                        "task_idx": task_idx,
+                        "arm": self.cfg.kind,
+                        "layer_idx": layer_idx,
+                        "tau": self.cfg.tau,
+                        "k": comp.k,
+                        "n_neurons": int(scores.size),
+                        "n_dormant": int(dormant.size),
+                        "score_batch_size": int(score_x.shape[0]),
+                        "selection_metric": selection_metric,
+                        "selection_threshold": method_threshold,
+                        "mean_selection_score_selected": (
+                            float(method_scores[selected].mean())
+                            if selected.size else float("nan")
+                        ),
+                        # Mean Sokar score over the *dormant* set on the selection
+                        # batch, for reference; the headline number is the mean
+                        # score of the neurons actually recycled, below.
+                        "mean_sokar_score_dormant_scorebatch": (
+                            float(scores[dormant].mean()) if dormant.size else float("nan")
+                        ),
+                    }
+                    if self.cfg.kind in ("snr", "snr_recovery", "snr_dose_yoked", "snr_fuzzy", "snr_fuzzy_recovery"):
+                        thresholds = self._snr_thresholds[layer_idx]
+                        if self.threshold_monitor is not None:
+                            thresholds = self.threshold_monitor.decisions[layer_idx]["effective_threshold"]
+                            row["selection_metric"] = "fuzzy_snr_inter_firing_age"
+                        row.update(
+                            {
+                                "snr_eta": self.cfg.snr_eta,
+                                "snr_mean_threshold_selected": (
+                                    float(thresholds[selected].mean())
+                                    if selected.size else float("nan")
+                                ),
+                                "snr_min_threshold_layer": int(thresholds.min()),
+                                "snr_max_threshold_layer": int(thresholds.max()),
+                                "recovery_boost": float(self.cfg.recovery_boost),
+                                "recovery_steps": int(self.cfg.recovery_steps),
+                            }
+                        )
+                    row.update(comp.as_dict())
+                    if ref_probes is not None:
+                        row.update(
+                            probes.composition(ref_probes[layer_idx], selected).as_dict("_ref")
+                        )
                 result.rows.append(row)
 
                 # 3. Apply.

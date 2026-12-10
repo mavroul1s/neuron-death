@@ -1,0 +1,20 @@
+{
+  "stage": "development benchmark qualification",
+  "reference": "https://arxiv.org/html/2611.40882v1#A1.SS1",
+  "seeds": [301, 302, 303],
+  "tasks": 30,
+  "classes_in_pair": [5, 1],
+  "batch_size": 32,
+  "updates_per_task": 780,
+  "learning_rate": 0.0003,
+  "validation_per_class": 50,
+  "probe_per_class": 5,
+  "channel_mean": [0.5071, 0.4867, 0.4408],
+  "channel_std": [0.2675, 0.2565, 0.2761],
+  "eval_steps": [78, 195, 390, 780],
+  "late_hard_tasks_zero_based": [20, 22, 24, 26, 28],
+  "gate_min_early_gap_pp": 2.0,
+  "gate_min_final_within_task_accuracy_pct": 35.0,
+  "primary": "Fresh minus continued held-out accuracy among all 100 logits, averaged over the first three declared evaluation steps and the five late hard tasks within each seed. Every seed must exceed +2 pp. Both arms must have finite nonzero output gradient at the evaluated steps and final within-task accuracy averaged over the same tasks at or above 35%.",
+  "scope": "Independent adaptation of the 5+1 ReLU CNN preprint. The reference reports online accuracy with the full training split. Here a fixed 50-image-per-class validation partition stays out of training. We also evaluate fixed-probe exact silence and next-boundary reactivation on the continued trajectory. This screen compares no recycling policies and is separate from the published growing-class ResNet-18 setting."
+}
