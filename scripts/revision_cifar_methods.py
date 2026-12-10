@@ -1,0 +1,214 @@
+"""Run paired autonomous policies on the real-label 5+1 CIFAR-100 CNN stream."""
+import argparse
+import hashlib
+import json
+import pickle
+import time
+from pathlib import Path
+
+import numpy as np
+import torch
+import torch.nn.functional as F
+
+from scripts.revision_cifar_5plus1 import batches_for
+from scripts.revision_cifar_cnn_cbp import NativeConvCBP, native_adam
+from scripts.revision_cifar_gate import images
+from src.config import set_determinism
+from src.interventions import Recycler, RecyclerConfig
+from src.models import SmallCNN
+
+
+def test_images(path, md5):
+    raw = path.read_bytes()
+    if hashlib.md5(raw).hexdigest() != md5:
+        raise ValueError(f"Expected the original CIFAR-100 Python test file at {path}")
+    data = pickle.loads(raw, encoding="bytes")
+    x = torch.from_numpy(data[b"data"].reshape(-1, 3, 32, 32))
+    return x, torch.tensor(data[b"fine_labels"])
+
+
+def recycler_for(arm, model, seed, plan, multiplier):
+    if arm in ("continuous", "fresh", "cbp"):
+        return None
+    recovery = dict(recovery_boost=plan["recovery_boost"], recovery_steps=plan["recovery_steps"])
+    settings = dict(kind="snr", event_composition=False, zero_outgoing_after_event=True)
+    if arm == "recovery":
+        settings.update(kind="snr_recovery", **recovery)
+    if arm == "full" or arm.startswith("fixed"):
+        fuzzy = dict(mode="fuzzy_early", gain=0.5, allow_convolutional=True, log_every=1000000)
+        if arm.startswith("fixed"):
+            fuzzy.update(mode="constant", constant_multiplier=2 * multiplier - 1)
+        settings.update(kind="snr_fuzzy_recovery", fuzzy_threshold=fuzzy, **recovery)
+    recycler = Recycler(RecyclerConfig(**settings), seed=seed)
+    recycler.initialize_learning_monitor(model)
+    return recycler
+
+
+def run(train, heldout, seed, arm, plan, *, multiplier=None):
+    started = time.perf_counter()
+    set_determinism(seed)
+    params = plan["benchmark"]
+    rng = np.random.default_rng(seed)
+    class_order = rng.permutation(100).tolist()
+    x, y = train
+    classes_train = [torch.where(y == label)[0] for label in range(100)]
+    n_val = params["validation_per_class"]
+    if heldout is None:
+        x_eval, y_eval = train
+        classes_eval = [ids[:n_val] for ids in classes_train]
+    else:
+        x_eval, y_eval = heldout
+        classes_eval = [torch.where(y_eval == label)[0] for label in range(100)]
+    classes_train = [ids[n_val:] for ids in classes_train]
+    mean = torch.tensor(params["channel_mean"]).reshape(1, 3, 1, 1)
+    std = torch.tensor(params["channel_std"]).reshape(1, 3, 1, 1)
+
+    def normalize(images):
+        return ((images.float() / 255 - mean) / std).permute(0, 2, 3, 1).contiguous()
+
+    def initialize():
+        model = SmallCNN(channels=[16, 16], fc_dims=[100, 100], out_features=100,
+                         kernel_size=5, generator=torch.Generator().manual_seed(seed))
+        model.to(memory_format=torch.channels_last)
+        return model, native_adam(model, params["learning_rate"])
+
+    model, optimizer = initialize()
+    recycler = recycler_for(arm, model, seed, plan, multiplier)
+    cbp = NativeConvCBP(model, optimizer, plan["cbp_rate"], plan["cbp_maturity_updates"]) if arm == "cbp" else None
+    reset_counts, task_classes, records = [], [], []
+    width = len(model.hidden_dims)
+    steps = params["updates_per_task"]
+    eval_steps = set(params["eval_steps"])
+    paired_tasks = set(params["late_hard_tasks_zero_based"])
+    counts = params["classes_in_pair"]
+    offset = 0
+
+    for task in range(params["tasks"]):
+        n_classes = counts[task % len(counts)]
+        classes = class_order[offset:offset + n_classes]
+        offset += n_classes
+        task_classes.append(classes)
+        train_ids = torch.cat([classes_train[label] for label in classes])
+        schedule = batches_for(np.arange(len(train_ids)), steps, params["batch_size"], rng)
+        batch_hash = hashlib.sha256(train_ids[torch.from_numpy(schedule)].numpy().tobytes()).hexdigest()
+        task_resets = np.zeros(width, dtype=np.int64)
+        reset_counts.append(task_resets)
+        if arm == "fresh":
+            if task not in paired_tasks:
+                continue
+            model, optimizer = initialize()
+
+        training_x, training_y = normalize(x[train_ids]), y[train_ids]
+        val_ids = torch.cat([classes_eval[label] for label in classes])
+        validation_hash = hashlib.sha256(val_ids.numpy().tobytes()).hexdigest()
+        validation_x = normalize(x_eval[val_ids]).permute(0, 3, 1, 2)
+        validation_y = y_eval[val_ids]
+        for step, indices in enumerate(torch.from_numpy(schedule), start=1):
+            global_step = task * steps + step
+            xb, yb = training_x[indices].permute(0, 3, 1, 2), training_y[indices]
+            optimizer.zero_grad(set_to_none=True)
+            logits, _, posts = model.forward_with_activations(xb)
+            if recycler is not None:
+                recycler.observe_activations(posts)
+            loss = F.cross_entropy(logits, yb)
+            loss.backward()
+            if recycler is not None:
+                recycler.observe_threshold_gradients(model, global_step, task)
+                recycler.apply_recovery_gradient_boost(model, global_step)
+            optimizer.step()
+
+            if cbp is not None:
+                task_resets += cbp.step(posts)
+            if recycler is not None and recycler.due(global_step):
+                event = recycler.run_event(model, optimizer, xb, xb, global_step, task)
+                for layer, selected in event.recycled.items():
+                    task_resets[layer] += selected.size
+            if step not in eval_steps:
+                continue
+            with torch.no_grad():
+                logits = torch.cat([model(chunk) for chunk in validation_x.split(64)])
+                label = torch.tensor(classes)[logits[:, classes].argmax(1)]
+                records.append(dict(
+                    task=task, step=step, batch_sha256=batch_hash, validation_sha256=validation_hash,
+                    val_accuracy=logits.argmax(1).eq(validation_y).float().mean().item(),
+                    within_accuracy=label.eq(validation_y).float().mean().item(),
+                    output_grad_norm=model.fcs[-1].weight.grad.norm().item(),
+                    val_loss=F.cross_entropy(logits, validation_y).item(),
+                ))
+        if recycler is not None:
+            recycler.end_task(task)
+        if (task + 1) % 5 == 0 or task + 1 == params["tasks"]:
+            print(f"seed={seed} arm={arm} task={task + 1}/{params['tasks']} "
+                  f"elapsed_s={time.perf_counter() - started:.1f}", flush=True)
+
+    return dict(seed=seed, arm=arm, class_order=class_order, task_classes=task_classes, records=records,
+                reset_counts=[values.tolist() for values in reset_counts], fixed_multiplier=multiplier,
+                elapsed_s=time.perf_counter() - started, device="cpu",
+                torch_version=torch.__version__, evaluation_split="validation" if heldout is None else "test")
+
+
+def arm_multiplier(arm, calibration, plan, multiplier):
+    if calibration:
+        grid = {f"fixed{round(100 * value)}": value for value in plan["fixed_grid"]}
+        if arm != "full" and arm not in grid:
+            raise ValueError(f"Unknown calibration arm {arm}")
+        return grid.get(arm)
+    if arm not in plan["arms"]:
+        raise ValueError(f"Unknown evaluation arm {arm}")
+    if arm == "fixed":
+        if multiplier not in plan["fixed_grid"]:
+            raise ValueError("Fixed evaluation arm requires the selected multiplier")
+        return multiplier
+    return None
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--train", required=True, type=Path)
+    parser.add_argument("--test", type=Path)
+    parser.add_argument("--plan", required=True, type=Path)
+    parser.add_argument("--root", required=True, type=Path)
+    parser.add_argument("--seed", required=True, type=int)
+    parser.add_argument("--arms", nargs="+", required=True)
+    parser.add_argument("--calibration", type=Path, help="Required for the fixed evaluation arm")
+    args = parser.parse_args()
+    plan_bytes = args.plan.read_bytes()
+    plan = json.loads(plan_bytes)
+    plan_hash = hashlib.sha256(plan_bytes).hexdigest()
+    calibration = args.seed == plan["calibration_seed"]
+    if not calibration and args.seed not in plan["evaluation_seeds"]:
+        parser.error("Seed is outside the frozen study")
+    if calibration != (args.test is None):
+        parser.error("Calibration uses the train split. Evaluation requires --test.")
+    multiplier = None
+    if args.calibration is not None:
+        from scripts.revision_cifar_methods_report import calibrate
+
+        result = json.loads(args.calibration.read_bytes())
+        checked = calibrate(args.root, plan, plan_hash)
+        if result != checked:
+            raise ValueError("Stored calibration differs from raw calibration runs")
+        multiplier = result["chosen_multiplier"]
+    dataset = images(args.train)
+    heldout = None if calibration else test_images(args.test, plan["test_md5"])
+    out = args.root / f"s{args.seed}"
+    out.mkdir(parents=True, exist_ok=True)
+    for arm in args.arms:
+        setting = arm_multiplier(arm, calibration, plan, multiplier)
+        target = out / f"{arm}.json"
+        if target.is_file():
+            saved = json.loads(target.read_bytes())
+            if (saved["plan_sha256"], saved["seed"], saved["arm"], saved["fixed_multiplier"]) != (
+                    plan_hash, args.seed, arm, setting):
+                raise ValueError(f"Output has a different plan or identity: {target}")
+            continue
+        payload = run(dataset, heldout, args.seed, arm, plan, multiplier=setting)
+        payload["plan_sha256"] = plan_hash
+        temp = target.with_suffix(".tmp")
+        temp.write_text(json.dumps(payload, indent=2, allow_nan=False) + "\n")
+        temp.replace(target)
+        print(f"COMPLETE seed={args.seed} arm={arm} elapsed_s={payload['elapsed_s']:.1f}", flush=True)
+
+
+if __name__ == "__main__":
+    main()
