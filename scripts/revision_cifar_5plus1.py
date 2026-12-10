@@ -1,5 +1,6 @@
 """Qualify a small real-label CIFAR-100 CNN stream with paired fresh starts."""
 import argparse
+import copy
 import hashlib
 import json
 from pathlib import Path
@@ -37,7 +38,7 @@ def fixed_probe(net, get_x, probe):
             for total, count in zip(sums, sizes)]
 
 
-def run(x, y, seed, plan):
+def run(x, y, seed, plan, *, head_reset=False):
     set_determinism(seed)
     rng = np.random.default_rng(seed)
     order = rng.permutation(100).tolist()
@@ -56,6 +57,7 @@ def run(x, y, seed, plan):
         return net, torch.optim.Adam(net.parameters(), lr=plan["learning_rate"])
 
     continuous = initialize()
+    initial_head = copy.deepcopy(continuous[0].fcs[-1].state_dict()) if head_reset else None
     update_count = plan["updates_per_task"]
     eval_steps = set(plan["eval_steps"])
     paired_tasks = set(plan["late_hard_tasks_zero_based"])
@@ -75,6 +77,13 @@ def run(x, y, seed, plan):
         arms = [("continuous", continuous)]
         if task in paired_tasks:
             arms.append(("fresh", initialize()))
+            if initial_head is not None:
+                branch_model, branch_optimizer = copy.deepcopy(continuous)
+                branch_head = branch_model.fcs[-1]
+                branch_head.load_state_dict(initial_head)
+                for param in branch_head.parameters():
+                    branch_optimizer.state.pop(param, None)
+                arms.append(("head_reset", (branch_model, branch_optimizer)))
         for arm, (net, optimizer) in arms:
             for step, indices in enumerate(torch.from_numpy(schedule), start=1):
                 optimizer.zero_grad(set_to_none=True)
@@ -123,10 +132,23 @@ def summarize(result, plan):
         dormant = mean_abs <= 0.1 * mean_abs.mean(axis=1, keepdims=True)
         counts.append(dict(silent_transitions=int(silent[:-1].sum()),
                            reactivations=int((silent[:-1] & ~silent[1:]).sum()),
-                           discordant=int((dormant != (mean_abs <= 0.01)).sum()), observations=silent.size))
-    return dict(early_fresh_minus_continuous_pp=early_gap, final_fresh_minus_continuous_pp=final_gap,
-                final_within_task_pct=final_within, healthy=healthy,
-                passes=bool(healthy and early_gap > plan["gate_min_early_gap_pp"]), activity=counts)
+                           discordant=int((dormant != (mean_abs < 0.01)).sum()), observations=silent.size))
+    out = dict(early_fresh_minus_continuous_pp=early_gap, final_fresh_minus_continuous_pp=final_gap,
+               final_within_task_pct=final_within, healthy=healthy,
+               passes=bool(healthy and early_gap > plan["gate_min_early_gap_pp"]), activity=counts)
+    head = arm_records("head_reset")
+    if head:
+        if set(head) != expected or any(head[k]["batch_sha256"] != continuous[k]["batch_sha256"] for k in expected):
+            raise ValueError("Missing or mismatched head-reset tasks")
+        out["head_reset"] = {
+            "early_head_minus_continuous_pp": 100 * float(np.mean([
+                head[k]["val_accuracy"] - continuous[k]["val_accuracy"] for k in early
+            ])),
+            "early_fresh_minus_head_pp": 100 * float(np.mean([
+                fresh[k]["val_accuracy"] - head[k]["val_accuracy"] for k in early
+            ])),
+        }
+    return out
 
 
 def main():
@@ -134,11 +156,12 @@ def main():
     parser.add_argument("--train", required=True, type=Path)
     parser.add_argument("--out", required=True, type=Path)
     parser.add_argument("--seed", required=True, type=int)
+    parser.add_argument("--head-reset", action="store_true", help="Add a head-only fresh branch at paired tasks")
     args = parser.parse_args()
     plan = json.loads(PLAN.read_bytes())
     if args.seed not in plan["seeds"]:
         parser.error("--seed must be declared in the plan")
-    result = run(*images(args.train), args.seed, plan)
+    result = run(*images(args.train), args.seed, plan, head_reset=args.head_reset)
     summary = summarize(result, plan)
     payload = dict(plan_sha256=hashlib.sha256(PLAN.read_bytes()).hexdigest(),
                    torch_version=torch.__version__, summary=summary, **result)
