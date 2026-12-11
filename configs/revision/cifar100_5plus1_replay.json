@@ -1,0 +1,27 @@
+{
+  "stage": "fixed-cohort selection experiment",
+  "benchmark": {
+    "tasks": 30,
+    "classes_in_pair": [5, 1],
+    "batch_size": 32,
+    "updates_per_task": 780,
+    "learning_rate": 0.0003,
+    "validation_per_class": 50,
+    "channel_mean": [0.5071, 0.4867, 0.4408],
+    "channel_std": [0.2675, 0.2565, 0.2761],
+    "eval_steps": [78, 195, 390, 780],
+    "late_hard_tasks_zero_based": [20, 22, 24, 26, 28],
+    "gate_min_final_within_task_accuracy_pct": 35.0
+  },
+  "seeds": [421, 422, 423, 424, 425, 426, 427, 428, 429, 430, 431, 432],
+  "widths": [16, 16, 100, 100],
+  "recovery_boost": 2.0,
+  "recovery_steps": 100,
+  "test_md5": "f0ef6b0ae62326f3e7ffdfab6717acfc",
+  "primary": "Per-seed SNR-ranked minus uniform-random replay in mean held-out accuracy among all 100 logits after 78, 195 and 390 updates on the five late hard tasks. Paired t interval across the complete cohort.",
+  "confidence": 0.95,
+  "practical_pp": 0.5,
+  "secondary": "Final accuracy after 780 updates and early accuracy restricted to the active classes. Report per-task and per-layer reset counts and all seeds.",
+  "schedule": "A separate original Fuzzy-RA-SNR trajectory generates the shared schedule for each seed. The two replay arms share its steps, counts per layer, optimizer, recovery settings, initial weights and minibatches. The comparison conditions on this donor schedule.",
+  "cohort": "Twelve new class orders comprise a fixed compute-bounded replication. No cohort adjustment from outcomes. Report achieved precision, all seeds and any health failures. Health failures do not remove observations."
+}

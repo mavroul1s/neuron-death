@@ -27,11 +27,17 @@ def test_images(path, md5):
     return x, torch.tensor(data[b"fine_labels"])
 
 
-def recycler_for(arm, model, seed, plan, multiplier):
+def recycler_for(arm, model, seed, plan, multiplier, replay_manifest=None):
     if arm in ("continuous", "fresh", "cbp"):
         return None
     recovery = dict(recovery_boost=plan["recovery_boost"], recovery_steps=plan["recovery_steps"])
     settings = dict(kind="snr", event_composition=False, zero_outgoing_after_event=True)
+    if arm in ("replay_snr", "replay_random"):
+        if replay_manifest is None:
+            raise ValueError(f"{arm} requires a donor schedule")
+        settings.update(kind="snr_dose_yoked", replay_selection=arm.removeprefix("replay_"),
+                        yoked_schedule_path=str(replay_manifest),
+                        schedule_sha256=hashlib.sha256(replay_manifest.read_bytes()).hexdigest(), **recovery)
     if arm == "recovery":
         settings.update(kind="snr_recovery", **recovery)
     if arm == "full" or arm.startswith("fixed"):
@@ -41,10 +47,13 @@ def recycler_for(arm, model, seed, plan, multiplier):
         settings.update(kind="snr_fuzzy_recovery", fuzzy_threshold=fuzzy, **recovery)
     recycler = Recycler(RecyclerConfig(**settings), seed=seed)
     recycler.initialize_learning_monitor(model)
+    if arm in ("replay_snr", "replay_random"):
+        recycler.load_snr_dose_yoked_schedule(replay_manifest, model.hidden_dims)
     return recycler
 
 
-def run(train, heldout, seed, arm, plan, *, multiplier=None):
+def run(train, heldout, seed, arm, plan, *, multiplier=None, record_reset_events=False,
+        replay_manifest=None):
     started = time.perf_counter()
     set_determinism(seed)
     params = plan["benchmark"]
@@ -73,9 +82,10 @@ def run(train, heldout, seed, arm, plan, *, multiplier=None):
         return model, native_adam(model, params["learning_rate"])
 
     model, optimizer = initialize()
-    recycler = recycler_for(arm, model, seed, plan, multiplier)
+    recycler = recycler_for(arm, model, seed, plan, multiplier, replay_manifest)
     cbp = NativeConvCBP(model, optimizer, plan["cbp_rate"], plan["cbp_maturity_updates"]) if arm == "cbp" else None
     reset_counts, task_classes, records = [], [], []
+    reset_events = []
     width = len(model.hidden_dims)
     steps = params["updates_per_task"]
     eval_steps = set(params["eval_steps"])
@@ -123,6 +133,9 @@ def run(train, heldout, seed, arm, plan, *, multiplier=None):
                 event = recycler.run_event(model, optimizer, xb, xb, global_step, task)
                 for layer, selected in event.recycled.items():
                     task_resets[layer] += selected.size
+                if record_reset_events:
+                    reset_events.append([global_step, [event.recycled[layer].tolist()
+                                                       for layer in range(width)]])
             if step not in eval_steps:
                 continue
             with torch.no_grad():
@@ -144,7 +157,9 @@ def run(train, heldout, seed, arm, plan, *, multiplier=None):
     return dict(seed=seed, arm=arm, class_order=class_order, task_classes=task_classes, records=records,
                 reset_counts=[values.tolist() for values in reset_counts], fixed_multiplier=multiplier,
                 elapsed_s=time.perf_counter() - started, device="cpu",
-                torch_version=torch.__version__, evaluation_split="validation" if heldout is None else "test")
+                torch_version=torch.__version__, evaluation_split="validation" if heldout is None else "test",
+                **({"reset_events": reset_events} if record_reset_events else {}),
+                **({"manifest_sha256": recycler.cfg.schedule_sha256} if replay_manifest else {}))
 
 
 def arm_multiplier(arm, calibration, plan, multiplier):
