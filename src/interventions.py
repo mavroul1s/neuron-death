@@ -295,8 +295,8 @@ class RecyclerConfig:
                 raise ValueError("snr_recovery recovery_steps must be positive")
         elif self.recovery_boost != 1.0 or self.recovery_steps != 0:
             raise ValueError("recovery parameters are only valid for snr_recovery")
-        if self.replay_selection not in ("snr", "random") or (
-                self.replay_selection == "random" and self.kind != "snr_dose_yoked"):
+        if self.replay_selection not in ("snr", "random", "inactive") or (
+                self.replay_selection != "snr" and self.kind != "snr_dose_yoked"):
             raise ValueError("random replay selection requires a dose-yoked control")
         if self.schedule_sha256 and (
             self.kind != "snr_dose_yoked" or len(self.schedule_sha256) != 64
@@ -357,7 +357,7 @@ class RecyclerConfig:
             "recovery_boost": self.recovery_boost,
             "recovery_steps": self.recovery_steps,
             "yoked_schedule_path": self.yoked_schedule_path,
-            **({"replay_selection": "random"} if self.replay_selection == "random" else {}),
+            **({"replay_selection": self.replay_selection} if self.replay_selection != "snr" else {}),
             **({"schedule_sha256": self.schedule_sha256} if self.schedule_sha256 else {}),
             "learning_degree": self.learning_degree,
             "zero_outgoing_after_event": self.zero_outgoing_after_event,
@@ -373,6 +373,7 @@ class EventResult:
     task_idx: int
     rows: List[dict] = field(default_factory=list)
     recycled: Dict[int, np.ndarray] = field(default_factory=dict)
+    selection_scores: Dict[int, np.ndarray] = field(default_factory=dict)
 
     @property
     def total_recycled(self) -> int:
@@ -411,6 +412,8 @@ class Recycler:
         self._weight_gen = torch.Generator()
         self._weight_gen.manual_seed(int(seed) ^ 0x5EED_1)
         self._select_rng = np.random.default_rng([int(seed), 0x5EED_2])
+        self._tie_rng = (np.random.default_rng([int(seed), 0x5EED_3])
+                         if cfg.replay_selection == "inactive" else None)
         self.event_idx = 0
         # SNR state is kept on CPU.  Its histogram is sparse in the age axis:
         # with a mini-batch implementation, observed ages are mostly multiples
@@ -806,12 +809,24 @@ class Recycler:
                     ages = self._snr_ages[layer_idx].astype(np.float64)
                     thresholds = self._snr_thresholds[layer_idx].astype(np.float64)
                     method_scores = ages / thresholds
-                    order = (self._select_rng.permutation(scores.size) if self.cfg.replay_selection == "random"
-                             else np.argsort(-method_scores, kind="stable"))
+                    if self.cfg.replay_selection == "snr":
+                        order = np.argsort(-method_scores, kind="stable")
+                        selection_metric = "snr_age_ratio_ra_dose_yoked"
+                    else:
+                        order = self._select_rng.permutation(scores.size)
+                        selection_metric = "random_dose_yoked"
+                        if self._tie_rng is not None:
+                            tie_order = self._tie_rng.permutation(scores.size)
+                            pool_size = max(k, (scores.size + 1) // 2)
+                            ranked = tie_order[np.argsort(-method_scores[tie_order], kind="stable")]
+                            eligible = np.zeros(scores.size, dtype=bool)
+                            eligible[ranked[:pool_size]] = True
+                            order = order[eligible[order]]
+                            selection_metric = "inactive_random_dose_yoked"
+                            if k:
+                                result.selection_scores[layer_idx] = method_scores
                     selected = np.sort(order[:k]).astype(np.int64)
                     method_threshold = float("nan")
-                    selection_metric = ("random_dose_yoked" if self.cfg.replay_selection == "random"
-                                        else "snr_age_ratio_ra_dose_yoked")
                 else:
                     selected, dormant = select_recycle_indices(
                         self.cfg.kind, scores, self.cfg.tau, self._select_rng
@@ -924,6 +939,8 @@ class Recycler:
             "weight_gen": self._weight_gen.get_state(),
             "select_rng": self._select_rng.bit_generator.state,
         }
+        if self._tie_rng is not None:
+            state["tie_rng"] = self._tie_rng.bit_generator.state
         if self.cfg.kind in ("snr", "snr_recovery", "snr_dose_yoked", "snr_fuzzy", "snr_fuzzy_recovery"):
             state["snr"] = {
                 "ages": self._snr_ages,
@@ -942,6 +959,8 @@ class Recycler:
         self.event_idx = int(state["event_idx"])
         self._weight_gen.set_state(state["weight_gen"])
         self._select_rng.bit_generator.state = state["select_rng"]
+        if self._tie_rng is not None:
+            self._tie_rng.bit_generator.state = state["tie_rng"]
         if self.learning_monitor is not None:
             if "learning_degree" not in state:
                 raise RuntimeError("fuzzy checkpoint is missing its monitoring state")

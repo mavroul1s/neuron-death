@@ -1,0 +1,13 @@
+{
+  "stage": "mechanism follow-up on the same twelve fixed CIFAR-100 replay streams",
+  "base_plan_sha256": "3004e7ee46f548717a373412ae015451dd0937afe74ef9c7e5784d1e7010654c",
+  "base_audit_sha256": "8f446b587248b3da38a08498b0050299951e8ce3a989f27405f52ce3dc15a8d1",
+  "new_arm": "replay_inactive",
+  "pool": "Within each layer, take the less active half ranked by the same inter-firing age / SNR-threshold ratio as the SNR arm, with larger ratios meaning lower activity. Round pool size up, and expand to k if k exceeds half a layer. Break boundary ties uniformly with an independent random stream, then sample k uniformly without replacement from the resulting pool.",
+  "pairing": "Keep the previous experiment's initial model, data, minibatches, test images, donor schedule, per-layer reset counts, recovery settings, and runtime. Reuse its completed SNR-ranked and unrestricted-random runs. Use the same per-event permutation stream for uniform selection as the unrestricted arm and a separate stream for pool ties.",
+  "primary": "Same early accuracy as the base study. Two contrasts: unrestricted random minus inactive-half random, and inactive-half random minus SNR-ranked. Report paired two-sided Bonferroni intervals with family confidence 0.95 across all twelve fixed seeds.",
+  "practical_pp": 0.5,
+  "family_confidence": 0.95,
+  "secondary": "Final accuracy and early within-task accuracy are descriptive. Summarize pool expansion, cutoff ties, and the frequency with which a common uniform draw would select a strictly more active neuron on the restricted arm's current state.",
+  "scope": "The two reference outcomes were observed before this follow-up. This study estimates the impact of this eligibility restriction in the same streams and donor schedules. It is not a new independent replication."
+}
