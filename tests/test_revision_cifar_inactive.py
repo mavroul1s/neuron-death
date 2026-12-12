@@ -45,3 +45,28 @@ def test_inactive_replay_uses_ratio_and_checkpointed_ties(tmp_path):
     trace["reset_events"][0][1][0] = [5]
     with pytest.raises(ValueError, match="Restricted draw differs"):
         audit_pool(trace, widths)
+
+
+def test_snr_random_ties_keeps_strict_ranks(tmp_path):
+    seed = 97
+    widths = [6]
+    schedule = tmp_path / "schedule.json"
+    schedule.write_text(json.dumps({"widths": widths, "events": [[1, [2]]], "total_resets": 2}))
+    settings = RecyclerConfig(kind="snr_dose_yoked", yoked_schedule_path=str(schedule),
+                              replay_selection="snr_random_ties", event_composition=False)
+    assert RecyclerConfig.from_dict(settings.to_dict()).replay_selection == "snr_random_ties"
+    recycler = Recycler(settings, seed)
+    recycler.load_snr_dose_yoked_schedule(schedule, widths)
+    recycler.observe_activations([torch.zeros(1, widths[0])])
+    recycler._snr_ages[0][:] = [400, 4000, 300, 2400, 300, 0]
+    recycler._snr_thresholds[0][:] = [100, 4000, 100, 1200, 100, 100]
+    model = MLP(in_features=2, hidden_dims=widths, out_features=2)
+    x = torch.zeros(1, 2)
+    event = recycler.run_event(model, None, x, x, 1, 0)
+    assert event.recycled[0].tolist() in ([0, 2], [0, 4])
+    trace = dict(seed=seed, reset_events=[[1, [event.recycled[0].tolist()]]],
+                 selection_events=[[1, {"0": event.selection_scores[0].tolist()}]])
+    assert audit_pool(trace, widths, ties_only=True)["cutoff_ties"] == 1
+    trace["reset_events"][0][1][0] = [2, 4]
+    with pytest.raises(ValueError, match="Ranked draw with random ties differs"):
+        audit_pool(trace, widths, ties_only=True)

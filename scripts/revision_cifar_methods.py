@@ -18,7 +18,8 @@ from src.interventions import Recycler, RecyclerConfig
 from src.models import SmallCNN
 
 
-REPLAY_ARMS = ("replay_snr", "replay_random", "replay_inactive")
+REPLAY_ARMS = ("replay_snr", "replay_random", "replay_inactive", "replay_snr_random_ties")
+SCORED_REPLAY_ARMS = ("replay_inactive", "replay_snr_random_ties")
 
 
 def test_images(path, md5):
@@ -140,7 +141,7 @@ def run(train, heldout, seed, arm, plan, *, multiplier=None, record_reset_events
                 if record_reset_events:
                     reset_events.append([global_step, [event.recycled[layer].tolist()
                                                        for layer in range(width)]])
-                    if arm == "replay_inactive":
+                    if arm in SCORED_REPLAY_ARMS:
                         selection_events.append([global_step, {layer: scores.tolist()
                                                                for layer, scores in event.selection_scores.items()}])
             if step not in eval_steps:
@@ -166,7 +167,7 @@ def run(train, heldout, seed, arm, plan, *, multiplier=None, record_reset_events
                 elapsed_s=time.perf_counter() - started, device="cpu",
                 torch_version=torch.__version__, evaluation_split="validation" if heldout is None else "test",
                 **({"reset_events": reset_events} if record_reset_events else {}),
-                **({"selection_events": selection_events} if arm == "replay_inactive" and record_reset_events else {}),
+                **({"selection_events": selection_events} if arm in SCORED_REPLAY_ARMS and record_reset_events else {}),
                 **({"manifest_sha256": recycler.cfg.schedule_sha256} if replay_manifest else {}))
 
 

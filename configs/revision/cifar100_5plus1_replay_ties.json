@@ -1,0 +1,12 @@
+{
+  "stage": "independent class-order replication and tie-breaking test",
+  "base_plan_sha256": "3004e7ee46f548717a373412ae015451dd0937afe74ef9c7e5784d1e7010654c",
+  "seeds": [441, 442, 443, 444, 445, 446, 447, 448],
+  "design": "Eight new streams using the unchanged CIFAR-100 CNN, optimizer, real-class 5+1 protocol and official test split. A new original fuzzy donor supplies each seed's exact reset times and counts. All four replay arms use this common schedule and differ only in which neuron IDs they choose.",
+  "primary": "Same early accuracy as original CNN replay. Two paired contrasts: SNR with random ties minus stable-index SNR; inactive-half random minus SNR with random ties. Use two-sided Bonferroni-adjusted paired t intervals within a 95% family and a 0.5 pp practical threshold.",
+  "family_confidence": 0.95,
+  "practical_pp": 0.5,
+  "secondary": "Inactive-half versus standard SNR, unrestricted random versus standard SNR, unrestricted versus inactive-half random, and final accuracy. These comparisons are descriptive.",
+  "tie_policy": "Keep the SNR score and strict cross-score ordering. Uniformly randomize the order of units within each exact score tie using a dedicated seeded permutation shared with the inactive-half pool tie rule. Compare with the previously used stable unit-index tie rule.",
+  "cohort": "Eight seeds bound compute, with sample count fixed before starting runs. Retain every outcome and report health failures. Describe exposure to ties and compare all replay arms at the same steps and layer counts. An interval spanning zero is inconclusive. An interval entirely within ±0.5 pp supports a practically small difference."
+}

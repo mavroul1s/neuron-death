@@ -24,11 +24,13 @@ def sha256(raw):
     return hashlib.sha256(raw).hexdigest()
 
 
-def audit_pool(result, widths):
+def audit_pool(result, widths, *, ties_only=False):
     priority_rng = np.random.default_rng([result["seed"], 0x5EED_2])
     tie_rng = np.random.default_rng([result["seed"], 0x5EED_3])
     counts = dict(layer_events=0, expanded_pools=0, cutoff_ties=0, positive_cutoffs=0,
                   strictly_more_active_excluded=0, uniform_draws=0, uniform_draws_strictly_more_active=0)
+    if ties_only:
+        tie_counts = dict(layer_events=0, cutoff_ties=0, changed_events=0, changed_unit_choices=0)
     for (step, chosen), (logged_step, layer_scores) in zip(
             result["reset_events"], result["selection_events"], strict=True):
         if logged_step != step or set(layer_scores) != {str(i) for i, ids in enumerate(chosen) if ids}:
@@ -42,9 +44,19 @@ def audit_pool(result, widths):
             if scores.shape != (width,) or not np.isfinite(scores).all() or (scores < 0).any():
                 raise ValueError(f"Invalid pre-reset scores at step {step}, layer {layer}")
             k = len(ids)
+            ranked = np.lexsort((tie_rank, -scores))
+            if ties_only:
+                if ids != sorted(ranked[:k]):
+                    raise ValueError(f"Ranked draw with random ties differs at step {step}, layer {layer}")
+                stable = np.argsort(-scores, kind="stable")[:k]
+                changed = len(set(ids).difference(stable))
+                tie_counts["layer_events"] += 1
+                tie_counts["cutoff_ties"] += int(k < width and scores[ranked[k - 1]] == scores[ranked[k]])
+                tie_counts["changed_events"] += int(changed > 0)
+                tie_counts["changed_unit_choices"] += changed
+                continue
             half = (width + 1) // 2
             pool_size = max(k, half)
-            ranked = np.lexsort((tie_rank, -scores))
             eligible = set(ranked[:pool_size])
             expected = sorted([index for index in priority if index in eligible][:k])
             if ids != expected:
@@ -57,7 +69,7 @@ def audit_pool(result, widths):
             counts["strictly_more_active_excluded"] += int(np.any(scores < cutoff))
             counts["uniform_draws"] += k
             counts["uniform_draws_strictly_more_active"] += int((scores[priority[:k]] < cutoff).sum())
-    return counts
+    return tie_counts if ties_only else counts
 
 
 def validate_run(path, seed, base_root, plan, plan_digest, followup_digest):

@@ -295,7 +295,7 @@ class RecyclerConfig:
                 raise ValueError("snr_recovery recovery_steps must be positive")
         elif self.recovery_boost != 1.0 or self.recovery_steps != 0:
             raise ValueError("recovery parameters are only valid for snr_recovery")
-        if self.replay_selection not in ("snr", "random", "inactive") or (
+        if self.replay_selection not in ("snr", "random", "inactive", "snr_random_ties") or (
                 self.replay_selection != "snr" and self.kind != "snr_dose_yoked"):
             raise ValueError("random replay selection requires a dose-yoked control")
         if self.schedule_sha256 and (
@@ -413,7 +413,7 @@ class Recycler:
         self._weight_gen.manual_seed(int(seed) ^ 0x5EED_1)
         self._select_rng = np.random.default_rng([int(seed), 0x5EED_2])
         self._tie_rng = (np.random.default_rng([int(seed), 0x5EED_3])
-                         if cfg.replay_selection == "inactive" else None)
+                         if cfg.replay_selection in ("inactive", "snr_random_ties") else None)
         self.event_idx = 0
         # SNR state is kept on CPU.  Its histogram is sparse in the age axis:
         # with a mini-batch implementation, observed ages are mostly multiples
@@ -809,9 +809,17 @@ class Recycler:
                     ages = self._snr_ages[layer_idx].astype(np.float64)
                     thresholds = self._snr_thresholds[layer_idx].astype(np.float64)
                     method_scores = ages / thresholds
-                    if self.cfg.replay_selection == "snr":
-                        order = np.argsort(-method_scores, kind="stable")
+                    if self.cfg.replay_selection in ("snr", "snr_random_ties"):
+                        if self._tie_rng is None:
+                            order = np.argsort(-method_scores, kind="stable")
+                        else:
+                            tie_order = self._tie_rng.permutation(scores.size)
+                            order = tie_order[np.argsort(-method_scores[tie_order], kind="stable")]
+                            if k:
+                                result.selection_scores[layer_idx] = method_scores
                         selection_metric = "snr_age_ratio_ra_dose_yoked"
+                        if self._tie_rng is not None:
+                            selection_metric = "snr_random_ties_dose_yoked"
                     else:
                         order = self._select_rng.permutation(scores.size)
                         selection_metric = "random_dose_yoked"
