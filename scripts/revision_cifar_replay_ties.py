@@ -16,6 +16,7 @@ from scripts.revision_replay_confirm import paired_effect
 
 
 TIES_ARM = "replay_snr_random_ties"
+GATE_ARMS = ("continuous", "fresh")
 PRIMARY = ((TIES_ARM, "replay_snr"), ("replay_inactive", TIES_ARM))
 SECONDARY = (("replay_inactive", "replay_snr"), ("replay_random", "replay_snr"),
              ("replay_random", "replay_inactive"))
@@ -29,7 +30,18 @@ def read_study(path, base_path):
     seeds = study["seeds"]
     if len(seeds) < 2 or len(set(seeds)) != len(seeds) or set(seeds).intersection(base["seeds"]):
         raise ValueError("The study must declare distinct new seeds")
+    gate_seeds = study.get("gate_seeds", [])
+    if len(set(gate_seeds)) != len(gate_seeds) or not set(gate_seeds).issubset(seeds):
+        raise ValueError("Gate seeds must be distinct members of the study")
     return {**base, **study}, hashlib.sha256(study_bytes).hexdigest()
+
+
+def load_gate_arm(path, seed, arm, plan, digest):
+    result, records, samples = load_arm(path, seed, arm, plan, digest)
+    zeros = [[0] * len(plan["widths"]) for _ in range(plan["benchmark"]["tasks"])]
+    if result["reset_counts"] != zeros or result["reset_events"]:
+        raise ValueError(f"Reference model recorded a reset: {path}")
+    return summarize_arm(records, zeros, plan["benchmark"]), samples, result["torch_version"]
 
 
 def load_donor(directory, seed, plan, digest):
@@ -63,7 +75,18 @@ def train_arm(root, seed, arm, plan, digest, train_path, test_path):
     checkpoint_path = path.with_suffix(".pt")
     with path.with_suffix(".lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        if arm == "full":
+        if arm in GATE_ARMS:
+            if not path.exists():
+                data = run(images(train_path), test_images(test_path, plan["test_md5"]), seed, arm, plan,
+                           record_reset_events=True, checkpoint=(checkpoint_path, (digest, seed, arm)))
+                data["plan_sha256"] = digest
+                staged = path.with_suffix(".pending")
+                write_json(staged, data)
+                load_gate_arm(staged, seed, arm, plan, digest)
+                staged.replace(path)
+            else:
+                load_gate_arm(path, seed, arm, plan, digest)
+        elif arm == "full":
             if not path.exists():
                 data = run(images(train_path), test_images(test_path, plan["test_md5"]), seed, arm, plan,
                            record_reset_events=True, checkpoint=(checkpoint_path, (digest, seed, arm)))
@@ -96,6 +119,7 @@ def train_arm(root, seed, arm, plan, digest, train_path, test_path):
 
 def audit(root, plan, digest):
     rows = []
+    gates = []
     runtimes = set()
     for seed in plan["seeds"]:
         directory = root / f"s{seed}"
@@ -109,16 +133,27 @@ def audit(root, plan, digest):
                                                 reference, manifest, plan, digest)
         rows.append(dict(seed=seed, arms=arms, details=details, resets=reference["total_resets"],
                          steps=len(reference["events"])))
+        if seed in plan.get("gate_seeds", []):
+            gate = {}
+            for arm in GATE_ARMS:
+                gate[arm], gate_samples, runtime = load_gate_arm(directory / f"{arm}.json", seed, arm, plan, digest)
+                if runtime != donor["torch_version"] or any(samples[task] != value for task, value in gate_samples.items()):
+                    raise ValueError(f"Unmatched gate samples or runtime at seed {seed}, arm {arm}")
+            gap = gate["fresh"]["early_accuracy_pct"] - gate["continuous"]["early_accuracy_pct"]
+            gates.append(dict(seed=seed, early_gap_pp=gap, arms=gate,
+                              passes=gap > plan["gate_min_early_gap_pp"] and all(m["healthy"] for m in gate.values())))
     if len(runtimes) != 1:
         raise ValueError("Runtimes differ across seeds")
 
     early, final = "early_accuracy_pct", "final_accuracy_pct"
-    primary_conf = 1 - (1 - plan["family_confidence"]) / len(PRIMARY)
+    primary = tuple(map(tuple, plan.get("primary_comparisons", PRIMARY)))
+    comparisons = dict.fromkeys((*primary, *PRIMARY, *SECONDARY))
+    primary_conf = 1 - (1 - plan["family_confidence"]) / len(primary)
     effects = {}
-    for left, right in (*PRIMARY, *SECONDARY):
+    for left, right in comparisons:
         contrasts = {}
         for metric in (early, final):
-            confidence = primary_conf if metric == early and (left, right) in PRIMARY else 0.95
+            confidence = primary_conf if metric == early and (left, right) in primary else 0.95
             diffs = [row["arms"][left][metric] - row["arms"][right][metric] for row in rows]
             contrasts[metric] = dict(**paired_effect(diffs, confidence), seed_differences_pp=diffs)
         effects[f"{left}_minus_{right}"] = contrasts
@@ -130,7 +165,8 @@ def audit(root, plan, digest):
     return dict(plan_sha256=digest, runtime=runtimes.pop(), practical_pp=plan["practical_pp"], means=means,
                 effects=effects, health_failures=failures, diagnostics=diagnostics,
                 matched_resets=sum(row["resets"] for row in rows), matched_steps=sum(row["steps"] for row in rows),
-                seed_results=rows)
+                seed_results=rows, **({"qualification": {"passes": all(row["passes"] for row in gates),
+                                                       "seeds": gates}} if gates else {}))
 
 
 def main():
@@ -143,7 +179,7 @@ def main():
     phase = parser.add_mutually_exclusive_group(required=True)
     phase.add_argument("--seed", type=int)
     phase.add_argument("--audit", action="store_true")
-    parser.add_argument("--arm", choices=("full", *REPLAY_ARMS))
+    parser.add_argument("--arm", choices=("full", *REPLAY_ARMS, *GATE_ARMS))
     args = parser.parse_args()
     plan, digest = read_study(args.plan, args.base_plan)
     if args.audit:
@@ -151,6 +187,8 @@ def main():
         write_json(args.root / "audit.json", result)
         print(json.dumps({key: value for key, value in result.items() if key != "seed_results"}, indent=2))
     elif args.seed in plan["seeds"] and args.arm is not None:
+        if args.arm in GATE_ARMS and args.seed not in plan.get("gate_seeds", []):
+            parser.error("The seed is outside the frozen qualification subset")
         train_arm(args.root, args.seed, args.arm, plan, digest, args.train, args.test)
     else:
         parser.error("Training requires a declared seed and an arm")

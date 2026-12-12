@@ -53,7 +53,8 @@ def load_arm(path, seed, arm, plan, plan_sha256):
     classes, order = expected_classes(seed, plan["benchmark"])
     if (result["seed"] != seed or result["arm"] != arm or result["plan_sha256"] != plan_sha256
             or result["evaluation_split"] != "test" or result["device"] != "cpu"
-            or result["task_classes"] != classes or result["class_order"] != order):
+            or result["task_classes"] != classes or result["class_order"] != order
+            or result.get("cnn") != plan.get("cnn")):
         raise ValueError(f"Run differs from the frozen design: {path}")
     records, by_task = checked_records(path, result, plan["benchmark"])
     if any(validation is None for _, validation in by_task.values()):

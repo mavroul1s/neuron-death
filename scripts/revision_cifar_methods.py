@@ -75,17 +75,19 @@ def run(train, heldout, seed, arm, plan, *, multiplier=None, record_reset_events
     classes_train = [ids[n_val:] for ids in classes_train]
     mean = torch.tensor(params["channel_mean"]).reshape(1, 3, 1, 1)
     std = torch.tensor(params["channel_std"]).reshape(1, 3, 1, 1)
+    architecture = plan.get("cnn", {"channels": [16, 16], "fc_dims": [100, 100], "kernel_size": 5})
 
     def normalize(images):
         return ((images.float() / 255 - mean) / std).permute(0, 2, 3, 1).contiguous()
 
     def initialize():
-        model = SmallCNN(channels=[16, 16], fc_dims=[100, 100], out_features=100,
-                         kernel_size=5, generator=torch.Generator().manual_seed(seed))
+        model = SmallCNN(**architecture, out_features=100, generator=torch.Generator().manual_seed(seed))
         model.to(memory_format=torch.channels_last)
         return model, native_adam(model, params["learning_rate"])
 
     model, optimizer = initialize()
+    if "widths" in plan and list(model.hidden_dims) != plan["widths"]:
+        raise ValueError("The CNN hidden dimensions differ from the frozen design")
     recycler = recycler_for(arm, model, seed, plan, multiplier, replay_manifest)
     cbp = NativeConvCBP(model, optimizer, plan["cbp_rate"], plan["cbp_maturity_updates"]) if arm == "cbp" else None
     reset_counts, task_classes, records = [], [], []
@@ -100,7 +102,7 @@ def run(train, heldout, seed, arm, plan, *, multiplier=None, record_reset_events
     start_task = 0
     prior_elapsed = 0.0
     if checkpoint is not None:
-        if arm not in ("full", *REPLAY_ARMS) or not record_reset_events:
+        if arm not in ("full", "continuous", "fresh", *REPLAY_ARMS) or not record_reset_events:
             raise ValueError("Task checkpoints support the exact-replay study arms")
         checkpoint_path, checkpoint_identity = checkpoint
         if checkpoint_path.exists():
@@ -109,7 +111,8 @@ def run(train, heldout, seed, arm, plan, *, multiplier=None, record_reset_events
                 raise ValueError(f"Checkpoint identity differs: {checkpoint_path}")
             model.load_state_dict(saved["model"])
             optimizer.load_state_dict(saved["optimizer"])
-            recycler.load_state_dict(saved["recycler"])
+            if recycler is not None:
+                recycler.load_state_dict(saved["recycler"])
             rng.bit_generator.state = saved["stream_rng"]
             torch.set_rng_state(saved["torch_rng"])
             start_task = len(saved["task_classes"])
@@ -186,7 +189,8 @@ def run(train, heldout, seed, arm, plan, *, multiplier=None, record_reset_events
         if checkpoint is not None:
             staging = checkpoint_path.with_suffix(".staging")
             torch.save(dict(identity=checkpoint_identity, torch_version=torch.__version__,
-                            model=model.state_dict(), optimizer=optimizer.state_dict(), recycler=recycler.state_dict(),
+                            model=model.state_dict(), optimizer=optimizer.state_dict(),
+                            recycler=recycler.state_dict() if recycler is not None else None,
                             stream_rng=rng.bit_generator.state, torch_rng=torch.get_rng_state(),
                             task_classes=task_classes, records=records, reset_counts=reset_counts,
                             reset_events=reset_events, selection_events=selection_events, elapsed_s=elapsed), staging)
@@ -199,6 +203,7 @@ def run(train, heldout, seed, arm, plan, *, multiplier=None, record_reset_events
                 reset_counts=[values.tolist() for values in reset_counts], fixed_multiplier=multiplier,
                 elapsed_s=prior_elapsed + time.perf_counter() - started, device="cpu",
                 torch_version=torch.__version__, evaluation_split="validation" if heldout is None else "test",
+                **({"cnn": architecture} if "cnn" in plan else {}),
                 **({"reset_events": reset_events} if record_reset_events else {}),
                 **({"selection_events": selection_events} if arm in SCORED_REPLAY_ARMS and record_reset_events else {}),
                 **({"manifest_sha256": recycler.cfg.schedule_sha256} if replay_manifest else {}))

@@ -73,16 +73,21 @@ def test_snr_random_ties_keeps_strict_ranks(tmp_path):
         audit_pool(trace, widths, ties_only=True)
 
 
-def test_tie_replay_resumes_from_last_complete_task(tmp_path, monkeypatch):
+@pytest.mark.parametrize("channels", [[16, 16], [16, 16, 16]])
+def test_tie_replay_resumes_from_last_complete_task(tmp_path, monkeypatch, channels):
     pytest.importorskip("lop.utils.AdamGnT")
     plan = {"benchmark": {"tasks": 2, "classes_in_pair": [5, 1], "batch_size": 2,
                           "updates_per_task": 3, "learning_rate": 0.0003, "validation_per_class": 1,
                           "channel_mean": [0.5] * 3, "channel_std": [0.25] * 3,
                           "eval_steps": [1, 3], "late_hard_tasks_zero_based": [0]},
-            "recovery_boost": 2.0, "recovery_steps": 100}
+            "recovery_boost": 2.0, "recovery_steps": 100,
+            "cnn": {"channels": channels, "fc_dims": [100, 100], "kernel_size": 5},
+            "widths": [*channels, 100, 100]}
     manifest = tmp_path / "schedule.json"
-    manifest.write_text(json.dumps({"widths": [16, 16, 100, 100], "events": [[1, [0, 0, 1, 1]],
-                                       [5, [0, 0, 2, 1]]], "total_resets": 5}))
+    # Include the last convolution in the event to exercise the channel-to-dense reset slice.
+    earlier = [0] * (len(channels) - 1)
+    manifest.write_text(json.dumps({"widths": plan["widths"], "events": [[1, [*earlier, 1, 1, 1]],
+                                       [5, [*earlier, 1, 2, 1]]], "total_resets": 7}))
     x = torch.randint(0, 256, (200, 3, 32, 32), dtype=torch.uint8, generator=torch.Generator().manual_seed(7))
     data = x, torch.arange(100).repeat_interleave(2)
     args = (data, data, 441, "replay_snr_random_ties", plan)

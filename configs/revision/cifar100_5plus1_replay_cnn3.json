@@ -1,0 +1,17 @@
+{
+  "stage": "architecture transfer replication on a three-convolution CNN",
+  "base_plan_sha256": "3004e7ee46f548717a373412ae015451dd0937afe74ef9c7e5784d1e7010654c",
+  "seeds": [461, 462, 463, 464, 465, 466, 467, 468],
+  "cnn": {"channels": [16, 16, 16], "fc_dims": [100, 100], "kernel_size": 5},
+  "widths": [16, 16, 16, 100, 100],
+  "gate_seeds": [461, 462, 463],
+  "gate_min_early_gap_pp": 2.0,
+  "design": "Keep the CIFAR-100 real-class 5+1 protocol, ReLU, native AdamGnT and official test split. Add a third 16-channel convolution and pooling stage. Generate a new original Fuzzy-RA-SNR donor schedule for each seed. All four replay arms use this exact schedule and differ only in which neuron IDs they choose.",
+  "qualification": "Compare no-reset continued and fresh training on the three fixed gate seeds. Both must meet the existing health criterion and fresh early test accuracy must exceed continued by 2 pp per seed. Report the full replay comparison regardless of gate outcome and qualify plasticity-loss interpretations accordingly.",
+  "primary": "Same early accuracy as original CNN replay. Paired contrast: inactive-half random minus stable-index SNR. Report a two-sided 95% paired t interval and a 0.5 pp practical threshold.",
+  "primary_comparisons": [["replay_inactive", "replay_snr"]],
+  "family_confidence": 0.95,
+  "practical_pp": 0.5,
+  "secondary": "Report all four arms, the previous tie-control contrasts, unrestricted-random contrasts, and final accuracy descriptively.",
+  "cohort": "Eight new streams form a fixed compute-bounded replication. Report all seeds and health failures. Describe exposure to ties and compare all replay arms at the same steps and layer counts. An interval spanning zero is inconclusive. An interval entirely within ±0.5 pp supports a practically small difference."
+}
