@@ -43,9 +43,11 @@ def recycler_for(arm, model, seed, plan, multiplier, replay_manifest=None):
                         yoked_schedule_path=str(replay_manifest),
                         schedule_sha256=hashlib.sha256(replay_manifest.read_bytes()).hexdigest(), **recovery)
     if arm == "recovery":
-        settings.update(kind="snr_recovery", **recovery)
-    if arm == "full" or arm.startswith("fixed"):
+        settings.update(kind="snr_recovery", snr_eta=plan.get("recovery_snr_eta", 0.08), **recovery)
+    if arm in ("full", "age") or arm.startswith("fixed"):
         fuzzy = dict(mode="fuzzy_early", gain=0.5, allow_convolutional=True, log_every=1000000)
+        if arm == "age":
+            fuzzy.update(mode="age_only_early", gain=plan.get("age_only_gain", 0.5))
         if arm.startswith("fixed"):
             fuzzy.update(mode="constant", constant_multiplier=2 * multiplier - 1)
         settings.update(kind="snr_fuzzy_recovery", fuzzy_threshold=fuzzy, **recovery)
@@ -102,7 +104,7 @@ def run(train, heldout, seed, arm, plan, *, multiplier=None, record_reset_events
     start_task = 0
     prior_elapsed = 0.0
     if checkpoint is not None:
-        if arm not in ("full", "continuous", "fresh", "snr", "cbp", *REPLAY_ARMS) or not record_reset_events:
+        if arm not in ("full", "age", "recovery", "continuous", "fresh", "snr", "cbp", *REPLAY_ARMS) or not record_reset_events:
             raise ValueError("Task checkpointing requires a supported arm and reset tracking")
         checkpoint_path, checkpoint_identity = checkpoint
         if checkpoint_path.exists():

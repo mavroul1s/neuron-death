@@ -4,6 +4,7 @@ import numpy as np
 import pytest
 import torch
 
+from scripts.revision_cifar_methods import recycler_for
 from src.fuzzy_threshold import FuzzyThresholdConfig, FuzzyThresholdMonitor
 from src.interventions import Recycler, RecyclerConfig
 from src.models import MLP, SmallCNN
@@ -40,6 +41,25 @@ def test_degenerate_ratios_rounding_and_threshold_floor():
         fields[key] = [np.nan]
         with pytest.raises(ValueError):
             fuzzy_snr_thresholds(*fields,[True],mode="fuzzy_early")
+
+
+def test_cifar_age_control_is_gradient_invariant_and_shares_recovery():
+    model = SmallCNN(channels=[4, 4, 4], fc_dims=[8, 8], kernel_size=5)
+    plan = dict(recovery_boost=2.0, recovery_steps=100, age_only_gain=0.25, recovery_snr_eta=0.04)
+    full, age, base = [recycler_for(arm, model, 491, plan, None) for arm in ("full", "age", "recovery")]
+    for recycler in (full, age, base):
+        assert recycler.cfg.recovery_boost == 2.0
+        assert recycler.cfg.recovery_steps == 100
+        assert recycler.cfg.zero_outgoing_after_event
+    assert full.threshold_monitor.cfg.mode == "fuzzy_early"
+    assert age.threshold_monitor.cfg.mode == "age_only_early"
+    assert age.threshold_monitor.cfg.gain == 0.25
+    assert base.threshold_monitor is None
+    assert base.cfg.snr_eta == 0.04
+    config = age.threshold_monitor.cfg
+    for short in ([0], [1]):
+        threshold = fuzzy_snr_thresholds([990], [1000], short, [1], [True], mode=config.mode, gain=config.gain)
+        assert threshold["effective_threshold"].tolist() == [939]
 
 
 def test_warmup_and_variable_batch_sizes_with_two_adjacent_resets():

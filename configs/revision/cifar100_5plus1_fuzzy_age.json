@@ -1,0 +1,15 @@
+{
+  "stage": "independent age-control comparison of Fuzzy-RA-SNR on CIFAR-100",
+  "base_plan_sha256": "3004e7ee46f548717a373412ae015451dd0937afe74ef9c7e5784d1e7010654c",
+  "cnn": {"channels": [16, 16, 16], "fc_dims": [100, 100], "kernel_size": 5},
+  "widths": [16, 16, 16, 100, 100],
+  "calibration_seeds": [491, 492],
+  "evaluation_seeds": [501, 502, 503, 504, 505, 506, 507, 508],
+  "settings": {"full": [0.5], "age": [0.5, 0.25, 0.75], "recovery": [0.08, 0.04, 0.16]},
+  "dose_relative_tolerance": 0.1,
+  "family_confidence": 0.95,
+  "calibration": "Run all defaults on the two training-release calibration streams. Keep the original Fuzzy-RA-SNR rule fixed. For each comparator separately, retain its default if total and late-hard pooled counts are both within 10 percent of the original. Otherwise run the two predeclared settings. Choose the smallest maximum absolute relative count difference across these two windows. Break ties by plan order. Calibration never uses accuracy. Freeze settings before running the evaluation seeds.",
+  "methods": "Compare original age-plus-gradient fuzzy_early with the historical age-only ablation age_only_early and base SNR selection. All share reset initialization, optimizer state clearing, outgoing-weight zeroing and the identical twofold recovery gradient multiplier for 100 updates. Age control tuning varies only its gain and SNR control tuning varies only its firing-interval percentile. The models choose reset steps, layer counts and unit identities independently.",
+  "primary": "Per-seed mean early 100-logit official-test accuracy after 78, 195 and 390 updates on the five late hard tasks. Paired Fuzzy minus age-only and Fuzzy minus SNR with common recovery. Two-sided Bonferroni-adjusted t intervals across both contrasts at 95 percent family confidence. Report final accuracy descriptively, all eight seeds, health failures and full-stream and late-task per-layer reset counts.",
+  "interpretation": "Practical superiority over each comparator requires both arms healthy, its simultaneous lower bound above 0.5 pp, and both of its pooled reset windows within 10 percent of Fuzzy. Do not select settings or seeds using the evaluation runs. Use the existing qualification of this three-convolution protocol and limit claims to the tested setting."
+}
