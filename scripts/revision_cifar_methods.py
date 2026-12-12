@@ -57,7 +57,7 @@ def recycler_for(arm, model, seed, plan, multiplier, replay_manifest=None):
 
 
 def run(train, heldout, seed, arm, plan, *, multiplier=None, record_reset_events=False,
-        replay_manifest=None):
+        replay_manifest=None, checkpoint=None):
     started = time.perf_counter()
     set_determinism(seed)
     params = plan["benchmark"]
@@ -97,8 +97,32 @@ def run(train, heldout, seed, arm, plan, *, multiplier=None, record_reset_events
     paired_tasks = set(params["late_hard_tasks_zero_based"])
     counts = params["classes_in_pair"]
     offset = 0
+    start_task = 0
+    prior_elapsed = 0.0
+    if checkpoint is not None:
+        if arm not in ("full", *REPLAY_ARMS) or not record_reset_events:
+            raise ValueError("Task checkpoints support the exact-replay study arms")
+        checkpoint_path, checkpoint_identity = checkpoint
+        if checkpoint_path.exists():
+            saved = torch.load(checkpoint_path, map_location="cpu", weights_only=False)
+            if saved["identity"] != checkpoint_identity or saved["torch_version"] != torch.__version__:
+                raise ValueError(f"Checkpoint identity differs: {checkpoint_path}")
+            model.load_state_dict(saved["model"])
+            optimizer.load_state_dict(saved["optimizer"])
+            recycler.load_state_dict(saved["recycler"])
+            rng.bit_generator.state = saved["stream_rng"]
+            torch.set_rng_state(saved["torch_rng"])
+            start_task = len(saved["task_classes"])
+            task_classes = saved["task_classes"]
+            offset = sum(map(len, task_classes))
+            records = saved["records"]
+            reset_counts = saved["reset_counts"]
+            reset_events = saved["reset_events"]
+            selection_events = saved["selection_events"]
+            prior_elapsed = saved["elapsed_s"]
+            print(f"RESUME seed={seed} arm={arm} completed_tasks={start_task}", flush=True)
 
-    for task in range(params["tasks"]):
+    for task in range(start_task, params["tasks"]):
         n_classes = counts[task % len(counts)]
         classes = class_order[offset:offset + n_classes]
         offset += n_classes
@@ -158,13 +182,22 @@ def run(train, heldout, seed, arm, plan, *, multiplier=None, record_reset_events
                 ))
         if recycler is not None:
             recycler.end_task(task)
+        elapsed = prior_elapsed + time.perf_counter() - started
+        if checkpoint is not None:
+            staging = checkpoint_path.with_suffix(".staging")
+            torch.save(dict(identity=checkpoint_identity, torch_version=torch.__version__,
+                            model=model.state_dict(), optimizer=optimizer.state_dict(), recycler=recycler.state_dict(),
+                            stream_rng=rng.bit_generator.state, torch_rng=torch.get_rng_state(),
+                            task_classes=task_classes, records=records, reset_counts=reset_counts,
+                            reset_events=reset_events, selection_events=selection_events, elapsed_s=elapsed), staging)
+            staging.replace(checkpoint_path)
         if (task + 1) % 5 == 0 or task + 1 == params["tasks"]:
             print(f"seed={seed} arm={arm} task={task + 1}/{params['tasks']} "
-                  f"elapsed_s={time.perf_counter() - started:.1f}", flush=True)
+                  f"elapsed_s={elapsed:.1f}", flush=True)
 
     return dict(seed=seed, arm=arm, class_order=class_order, task_classes=task_classes, records=records,
                 reset_counts=[values.tolist() for values in reset_counts], fixed_multiplier=multiplier,
-                elapsed_s=time.perf_counter() - started, device="cpu",
+                elapsed_s=prior_elapsed + time.perf_counter() - started, device="cpu",
                 torch_version=torch.__version__, evaluation_split="validation" if heldout is None else "test",
                 **({"reset_events": reset_events} if record_reset_events else {}),
                 **({"selection_events": selection_events} if arm in SCORED_REPLAY_ARMS and record_reset_events else {}),

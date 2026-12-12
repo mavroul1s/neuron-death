@@ -60,12 +60,13 @@ def train_arm(root, seed, arm, plan, digest, train_path, test_path):
     directory = root / f"s{seed}"
     directory.mkdir(parents=True, exist_ok=True)
     path = directory / f"{arm}.json"
+    checkpoint_path = path.with_suffix(".pt")
     with path.with_suffix(".lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         if arm == "full":
             if not path.exists():
                 data = run(images(train_path), test_images(test_path, plan["test_md5"]), seed, arm, plan,
-                           record_reset_events=True)
+                           record_reset_events=True, checkpoint=(checkpoint_path, (digest, seed, arm)))
                 data["plan_sha256"] = digest
                 schedule_for(data, plan)
                 write_json(path, data)
@@ -82,12 +83,14 @@ def train_arm(root, seed, arm, plan, digest, train_path, test_path):
                 verify_arm(path, seed, arm, donor, samples, reference, manifest, plan, digest)
             else:
                 data = run(images(train_path), test_images(test_path, plan["test_md5"]), seed, arm, plan,
-                           record_reset_events=True, replay_manifest=manifest)
+                           record_reset_events=True, replay_manifest=manifest,
+                           checkpoint=(checkpoint_path, (digest, seed, arm, hashlib.sha256(manifest.read_bytes()).hexdigest())))
                 data["plan_sha256"] = digest
                 staged = path.with_suffix(".pending")
                 write_json(staged, data)
                 verify_arm(staged, seed, arm, donor, samples, reference, manifest, plan, digest)
                 staged.replace(path)
+        checkpoint_path.unlink(missing_ok=True)
         print(f"COMPLETE seed={seed} arm={arm}", flush=True)
 
 
