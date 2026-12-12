@@ -7,6 +7,7 @@ import pytest
 import torch
 
 from scripts.revision_cifar_replay_inactive import audit_pool
+from scripts.revision_cifar_methods import run
 from src.interventions import Recycler, RecyclerConfig
 from src.models import MLP
 
@@ -70,3 +71,36 @@ def test_snr_random_ties_keeps_strict_ranks(tmp_path):
     trace["reset_events"][0][1][0] = [2, 4]
     with pytest.raises(ValueError, match="Ranked draw with random ties differs"):
         audit_pool(trace, widths, ties_only=True)
+
+
+def test_tie_replay_resumes_from_last_complete_task(tmp_path, monkeypatch):
+    pytest.importorskip("lop.utils.AdamGnT")
+    plan = {"benchmark": {"tasks": 2, "classes_in_pair": [5, 1], "batch_size": 2,
+                          "updates_per_task": 3, "learning_rate": 0.0003, "validation_per_class": 1,
+                          "channel_mean": [0.5] * 3, "channel_std": [0.25] * 3,
+                          "eval_steps": [1, 3], "late_hard_tasks_zero_based": [0]},
+            "recovery_boost": 2.0, "recovery_steps": 100}
+    manifest = tmp_path / "schedule.json"
+    manifest.write_text(json.dumps({"widths": [16, 16, 100, 100], "events": [[1, [0, 0, 1, 1]],
+                                       [5, [0, 0, 2, 1]]], "total_resets": 5}))
+    x = torch.randint(0, 256, (200, 3, 32, 32), dtype=torch.uint8, generator=torch.Generator().manual_seed(7))
+    data = x, torch.arange(100).repeat_interleave(2)
+    args = (data, data, 441, "replay_snr_random_ties", plan)
+    options = dict(record_reset_events=True, replay_manifest=manifest)
+    expected = run(*args, **options)
+    checkpoint = (tmp_path / "tie.pt", (441, "replay_snr_random_ties"))
+    save = torch.save
+
+    def interrupt_on_second_save(state, path):
+        if checkpoint[0].exists():
+            raise InterruptedError("interrupted before checkpoint replacement")
+        save(state, path)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(torch, "save", interrupt_on_second_save)
+        with pytest.raises(InterruptedError):
+            run(*args, **options, checkpoint=checkpoint)
+    resumed = run(*args, **options, checkpoint=checkpoint)
+    expected.pop("elapsed_s")
+    resumed.pop("elapsed_s")
+    assert resumed == expected
