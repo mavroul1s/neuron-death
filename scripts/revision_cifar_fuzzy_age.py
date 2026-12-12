@@ -10,6 +10,7 @@ from scripts.revision_cifar_gate import images
 from scripts.revision_cifar_methods import run, test_images
 from scripts.revision_cifar_methods_report import summarize_arm, summarize_contrast
 from scripts.revision_cifar_replay import event_grid, load_arm, write_json
+from scripts.revision_cifar_replay_ties import load_donor, train_arm as train_replay_arm, verify_arm
 
 ARMS = ("full", "age", "recovery")
 METRICS = ("early_accuracy_pct", "final_accuracy_pct")
@@ -162,6 +163,30 @@ def audit(root, plan, digest):
                 unhealthy_seeds=unhealthy, practical_superiority=practical, seed_results=rows)
 
 
+def matched_snr(root, plan, digest):
+    settings = checked_calibration(root, plan, digest)
+    rows = []
+    matched_resets = 0
+    matched_steps = 0
+    for seed in plan["evaluation_seeds"]:
+        directory = root / f"s{seed}"
+        donor, samples, schedule, manifest = load_donor(directory, seed, plan, digest)
+        if json.loads(manifest.read_text()) != schedule:
+            raise ValueError(f"Manifest differs from the original Fuzzy trajectory at {seed}")
+        full, _, _ = study_metrics(directory / "full.json", seed, "full", settings["full"], plan,
+                                   digest, split="test")
+        ranked, _ = verify_arm(directory / "replay_snr.json", seed, "replay_snr", donor, samples, schedule,
+                               manifest, plan, digest)
+        rows.append(dict(seed=seed, arms={"full": full, "replay_snr": ranked}))
+        matched_resets += schedule["total_resets"]
+        matched_steps += len(schedule["events"])
+    effects = {metric: summarize_contrast(rows, "replay_snr", metric, 0.95) for metric in METRICS}
+    means = {arm: {metric: mean(row["arms"][arm][metric] for row in rows) for metric in METRICS}
+             for arm in ("full", "replay_snr")}
+    return dict(plan_sha256=digest, exploratory=True, matched_resets=matched_resets, matched_steps=matched_steps,
+                means=means, fuzzy_minus_ranked=effects, seed_results=rows)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", required=True, type=Path)
@@ -173,7 +198,8 @@ def main():
     operation.add_argument("--seed", type=int)
     operation.add_argument("--calibrate", action="store_true")
     operation.add_argument("--audit", action="store_true")
-    parser.add_argument("--arm", choices=ARMS)
+    operation.add_argument("--audit-matched-snr", action="store_true")
+    parser.add_argument("--arm", choices=(*ARMS, "replay_snr"))
     parser.add_argument("--setting", type=float)
     args = parser.parse_args()
     if (args.seed is None) != (args.arm is None) or (args.seed is None and args.setting is not None):
@@ -190,6 +216,17 @@ def main():
         result = audit(args.root, plan, digest)
         write_json(args.root / "audit.json", result)
         print(json.dumps({key: value for key, value in result.items() if key != "seed_results"}, indent=2))
+    elif args.audit_matched_snr:
+        result = matched_snr(args.root, plan, digest)
+        write_json(args.root / "matched-snr.json", result)
+        print(json.dumps({key: value for key, value in result.items() if key != "seed_results"}, indent=2))
+    elif args.arm == "replay_snr":
+        if args.setting is not None or args.seed not in plan["evaluation_seeds"]:
+            parser.error("The exploratory replay uses the declared evaluation cohort")
+        path = artifact(args.root, args.seed, "full")
+        study_metrics(path, args.seed, "full", plan["settings"]["full"][0], plan, digest, split="test")
+        for arm in ("full", "replay_snr"):
+            train_replay_arm(args.root, args.seed, arm, plan, digest, args.train, args.test)
     else:
         train_arm(args.root, args.seed, args.arm, args.setting, plan, digest, args.train, args.test)
 
