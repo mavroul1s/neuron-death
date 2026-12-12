@@ -22,7 +22,7 @@ def write_json(path, payload):
     temp.replace(path)
 
 
-def event_grid(result, plan):
+def event_grid(result, plan, *, allow_empty=False):
     benchmark = plan["benchmark"]
     widths = plan["widths"]
     steps = benchmark["updates_per_task"]
@@ -43,16 +43,16 @@ def event_grid(result, plan):
             task_counts[layer] += len(ids)
         grid.append([step, counts])
         previous_step = step
-    if not grid or per_task != result["reset_counts"]:
+    if (not grid and not allow_empty) or per_task != result["reset_counts"]:
         raise ValueError(f"Reset trace and task counts disagree for seed {result['seed']}")
     return grid
 
 
-def load_arm(path, seed, arm, plan, plan_sha256):
+def load_arm(path, seed, arm, plan, plan_sha256, *, split="test"):
     result = json.loads(path.read_bytes())
     classes, order = expected_classes(seed, plan["benchmark"])
     if (result["seed"] != seed or result["arm"] != arm or result["plan_sha256"] != plan_sha256
-            or result["evaluation_split"] != "test" or result["device"] != "cpu"
+            or result["evaluation_split"] != split or result["device"] != "cpu"
             or result["task_classes"] != classes or result["class_order"] != order
             or result.get("cnn") != plan.get("cnn")):
         raise ValueError(f"Run differs from the frozen design: {path}")

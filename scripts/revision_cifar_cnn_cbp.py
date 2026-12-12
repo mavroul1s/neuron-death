@@ -51,6 +51,9 @@ def native_adam(model, learning_rate):
 class NativeConvCBP:
     """Supply the reference with the features used by the next weight layer."""
 
+    state_fields = ("util", "bias_corrected_util", "ages", "mean_feature_act",
+                    "mean_abs_feature_act", "accumulated_num_features_to_replace")
+
     def __init__(self, model, optimizer, rate, maturity):
         ConvGnT, AdamGnT = _reference_classes()
         if (model.activation_name != "relu" or model.norm_name != "none" or model.dropout_p
@@ -70,6 +73,15 @@ class NativeConvCBP:
             util_type="adaptable_contribution", maturity_threshold=maturity,
             num_last_filter_outputs=model.flatten_spatial, device="cpu",
         )
+
+    def state_dict(self):
+        return {field: getattr(self.gnt, field) for field in self.state_fields}
+
+    def load_state_dict(self, state):
+        if set(state) != set(self.state_fields):
+            raise ValueError("Continual Backprop checkpoint fields differ from the reference")
+        for field in self.state_fields:
+            setattr(self.gnt, field, state[field])
 
     @torch.no_grad()
     def step(self, posts):

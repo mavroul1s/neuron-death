@@ -4,6 +4,7 @@ import hashlib
 
 import pytest
 
+from scripts.revision_cifar_autonomous_pool import periodic_schedule
 from scripts.revision_cifar_replay import check_replay, schedule_for, write_json
 
 
@@ -26,3 +27,14 @@ def test_replay_rejects_different_grid_at_same_dose(tmp_path, change):
         replay["reset_events"] = [[5, [[], [2]]], [15, [[1], []]]]
     with pytest.raises(ValueError, match="Reset timing or layer counts differ"):
         check_replay(replay, schedule, manifest, plan)
+
+
+def test_periodic_budget_keeps_integer_totals_without_exceeding_the_pool():
+    plan = {"benchmark": {"tasks": 2, "updates_per_task": 20}, "widths": [3, 4, 6],
+            "warmup_updates": 10, "interval_updates": 10}
+    schedule = periodic_schedule(plan, [1, 0, 5])
+    assert schedule == {"widths": [3, 4, 6],
+                        "events": [[20, [0, 0, 1]], [30, [0, 0, 2]], [40, [1, 0, 2]]],
+                        "total_resets": 6}
+    with pytest.raises(ValueError, match="exceeds the size"):
+        periodic_schedule(plan, [1, 0, 10])

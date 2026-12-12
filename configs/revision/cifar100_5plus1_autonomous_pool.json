@@ -1,0 +1,19 @@
+{
+  "stage": "independent autonomous low-activity selection study",
+  "base_plan_sha256": "3004e7ee46f548717a373412ae015451dd0937afe74ef9c7e5784d1e7010654c",
+  "cnn": {"channels": [16, 16, 16], "fc_dims": [100, 100], "kernel_size": 5},
+  "widths": [16, 16, 16, 100, 100],
+  "calibration_seeds": [471, 472, 473],
+  "evaluation_seeds": [481, 482, 483, 484, 485, 486, 487, 488],
+  "gate_seeds": [481, 482, 483],
+  "gate_min_early_gap_pp": 2.0,
+  "warmup_updates": 100,
+  "interval_updates": 20,
+  "cbp_maturity_updates": 100,
+  "dose_relative_tolerance": 0.1,
+  "family_confidence": 0.95,
+  "calibration": "Use only per-layer full-stream SNR reset counts from the three fixed calibration streams on the training data. Round the arithmetic mean per layer to an integer, with ties to even. Spread each layer's budget throughout the stream with integer fractional quotas at the fixed 20-update cadence after warm-up. Do not select any setting using accuracy. Calibrate native CBP's one uniform rate to the target total from its accrual rule; retain reference maturity, utility and decay.",
+  "methods": "The two fixed-budget arms differ only in which units are selected. Rank the candidate half by SNR inter-firing age divided by threshold with random ties. Use the same restriction and post-reset recovery as in the paired replay study. The runtime schedule is seed independent and requires no donor or training results from an evaluation seed. Compare with standard SNR and native CBP at its calibrated rate.",
+  "primary": "Per-seed mean early 100-logit official-test accuracy after 78, 195 and 390 updates on the five late hard tasks. Paired whole-seed contrasts restricted random minus standard SNR, calibrated native CBP, and full-layer random. Two-sided Bonferroni-adjusted t intervals across the three contrasts, family confidence 95%.",
+  "interpretation": "Practical superiority to both standard baselines requires healthy arms, all three scratch checks passing, both simultaneous lower bounds above 0.5 pp, and both baseline aggregate doses within 10% of the fixed budget. The restricted-versus-unrestricted contrast tests the value of the restriction at exactly matched steps and counts; interpret this separately with the same margin. Report total and late per-layer dose, final accuracy, health failures and every seed. Do not adjust quotas, rates or cohort based on evaluation data."
+}

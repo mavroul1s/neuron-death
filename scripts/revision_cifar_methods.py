@@ -102,8 +102,8 @@ def run(train, heldout, seed, arm, plan, *, multiplier=None, record_reset_events
     start_task = 0
     prior_elapsed = 0.0
     if checkpoint is not None:
-        if arm not in ("full", "continuous", "fresh", *REPLAY_ARMS) or not record_reset_events:
-            raise ValueError("Task checkpoints support the exact-replay study arms")
+        if arm not in ("full", "continuous", "fresh", "snr", "cbp", *REPLAY_ARMS) or not record_reset_events:
+            raise ValueError("Task checkpointing requires a supported arm and reset tracking")
         checkpoint_path, checkpoint_identity = checkpoint
         if checkpoint_path.exists():
             saved = torch.load(checkpoint_path, map_location="cpu", weights_only=False)
@@ -113,6 +113,8 @@ def run(train, heldout, seed, arm, plan, *, multiplier=None, record_reset_events
             optimizer.load_state_dict(saved["optimizer"])
             if recycler is not None:
                 recycler.load_state_dict(saved["recycler"])
+            if cbp is not None:
+                cbp.load_state_dict(saved["cbp"])
             rng.bit_generator.state = saved["stream_rng"]
             torch.set_rng_state(saved["torch_rng"])
             start_task = len(saved["task_classes"])
@@ -191,6 +193,7 @@ def run(train, heldout, seed, arm, plan, *, multiplier=None, record_reset_events
             torch.save(dict(identity=checkpoint_identity, torch_version=torch.__version__,
                             model=model.state_dict(), optimizer=optimizer.state_dict(),
                             recycler=recycler.state_dict() if recycler is not None else None,
+                            cbp=cbp.state_dict() if cbp is not None else None,
                             stream_rng=rng.bit_generator.state, torch_rng=torch.get_rng_state(),
                             task_classes=task_classes, records=records, reset_counts=reset_counts,
                             reset_events=reset_events, selection_events=selection_events, elapsed_s=elapsed), staging)
