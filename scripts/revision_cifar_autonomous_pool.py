@@ -3,6 +3,7 @@ import argparse
 import fcntl
 import hashlib
 import json
+from math import isfinite
 from pathlib import Path
 from statistics import mean
 
@@ -21,6 +22,7 @@ BASELINES = ("snr", "cbp")
 ARMS = (RESTRICTED, UNRESTRICTED, *BASELINES)
 GATES = ("continuous", "fresh")
 METRICS = ("early_accuracy_pct", "final_accuracy_pct")
+RAW_METRICS = ("val_accuracy", "within_accuracy", "output_grad_norm", "val_loss")
 BASE_PLAN = Path("configs/revision/cifar100_5plus1_replay.json")
 PLAN = Path("configs/revision/cifar100_5plus1_autonomous_pool.json")
 
@@ -82,8 +84,38 @@ def checked_calibration(root, plan, digest):
     return actual
 
 
+def mark_numerical_failures(data):
+    failures = []
+    for record in data["records"]:
+        invalid = {key: str(record[key]) for key in RAW_METRICS if not isfinite(record[key])}
+        if invalid:
+            failures.append(dict(task=record["task"], step=record["step"], invalid=invalid))
+            for key in RAW_METRICS:
+                record[key] = None
+    data["numerical_failures"] = failures
+
+
+def check_cbp_metrics(path, records, failures):
+    by_step = {}
+    for entry in failures:
+        key = (entry["task"], entry["step"])
+        invalid = entry["invalid"]
+        if (key in by_step or key not in records or not invalid or not set(invalid) <= set(RAW_METRICS)
+                or not set(invalid.values()) <= {"nan", "inf", "-inf"}):
+            raise ValueError(f"Invalid native CBP failure marker at {key}: {path}")
+        by_step[key] = invalid
+    for key, record in records.items():
+        if key in by_step:
+            valid = all(record[field] is None for field in RAW_METRICS)
+        else:
+            valid = (0 <= record["val_accuracy"] <= 1 and 0 <= record["within_accuracy"] <= 1
+                     and all(isfinite(record[field]) and record[field] >= 0 for field in RAW_METRICS[2:]))
+        if not valid:
+            raise ValueError(f"Invalid native CBP metrics at {key}: {path}")
+
+
 def validate_arm(path, seed, arm, plan, digest, root, calibration, split):
-    data, records, samples = load_arm(path, seed, arm, plan, digest, split=split)
+    data, records, samples = load_arm(path, seed, arm, plan, digest, split=split, check_metrics=arm != "cbp")
     if arm in (RESTRICTED, UNRESTRICTED):
         check_replay(data, calibration["schedule"], root / "periodic.json", plan)
         if arm == RESTRICTED:
@@ -106,6 +138,17 @@ def validate_arm(path, seed, arm, plan, digest, root, calibration, split):
             or any(len(row) != len(plan["widths"]) or any(type(k) is not int or k < 0 for k in row)
                    for row in counts)):
         raise ValueError(f"Invalid reset-count table in {path}")
+    if arm == "cbp":
+        failures = data["numerical_failures"]
+        check_cbp_metrics(path, records, failures)
+        if failures:
+            late = plan["benchmark"]["late_hard_tasks_zero_based"]
+            failed_metrics = dict.fromkeys((*METRICS, "early_within_task_accuracy_pct", "final_within_task_accuracy_pct"))
+            return (dict(**failed_metrics, healthy=False, numerical_failures=failures,
+                         resets=sum(map(sum, counts)), resets_by_layer=[sum(layer) for layer in zip(*counts)],
+                         late_hard_resets_by_layer=[sum(counts[task][layer] for task in late)
+                                                    for layer in range(len(plan["widths"]))]),
+                    samples, data["torch_version"])
     return summarize_arm(records, counts, plan["benchmark"]), samples, data["torch_version"]
 
 
@@ -137,12 +180,14 @@ def train_arm(root, seed, arm, plan, digest, train_path, test_path):
             payload["plan_sha256"] = digest
             if arm == "cbp":
                 payload["cbp_rate"] = settings
+                mark_numerical_failures(payload)
             write_json(pending, payload)
             path = pending
-        validate_arm(path, seed, arm, plan, digest, root, calibration, split)
+        metrics, _, _ = validate_arm(path, seed, arm, plan, digest, root, calibration, split)
         if path == pending:
             pending.replace(target)
-        checkpoint.unlink(missing_ok=True)
+        if not metrics.get("numerical_failures"):
+            checkpoint.unlink(missing_ok=True)
     print(f"COMPLETE seed={seed} arm={arm}", flush=True)
 
 
@@ -172,16 +217,20 @@ def audit(root, plan, digest):
         raise ValueError("Evaluation runtimes differ")
     comparison_arms = (*BASELINES, UNRESTRICTED)
     confidence = 1 - (1 - plan["family_confidence"]) / len(comparison_arms)
-    effects = {arm: {metric: summarize_contrast(rows, arm, metric, confidence if index == 0 else 0.95,
-                                                target=RESTRICTED)
+    available = {arm: all(row["arms"][arm][METRICS[0]] is not None for row in rows) for arm in ARMS}
+    effects = {arm: {metric: (summarize_contrast(rows, arm, metric, confidence if index == 0 else 0.95,
+                                                 target=RESTRICTED) if available[arm] else None)
                      for index, metric in enumerate(METRICS)} for arm in comparison_arms}
-    means = {arm: {metric: mean(row["arms"][arm][metric] for row in rows) for metric in METRICS} for arm in ARMS}
+    means = {arm: {metric: (mean(row["arms"][arm][metric] for row in rows) if available[arm] else None)
+                   for metric in METRICS} for arm in ARMS}
     by_layer = {arm: {metric: [sum(layer) for layer in zip(
         *(row["arms"][arm][metric] for row in rows), strict=True)]
         for metric in ("resets_by_layer", "late_hard_resets_by_layer")} for arm in ARMS}
     target_total = sum(by_layer[RESTRICTED]["resets_by_layer"])
     relative = {arm: (sum(by_layer[arm]["resets_by_layer"]) - target_total) / target_total for arm in BASELINES}
     failures = {arm: [row["seed"] for row in rows if not row["arms"][arm]["healthy"]] for arm in ARMS}
+    numerical_failures = {str(row["seed"]): row["arms"]["cbp"]["numerical_failures"][0]
+                          for row in rows if row["arms"]["cbp"].get("numerical_failures")}
     gate_passes = all(item["passes"] for item in gate)
     dose_matched = all(abs(value) <= plan["dose_relative_tolerance"] for value in relative.values())
     margin = plan["practical_pp"]
@@ -189,6 +238,7 @@ def audit(root, plan, digest):
                 budget_by_layer=calibration["budget_by_layer"], cbp_rate=calibration["cbp_rate"], means=means,
                 restricted_minus=effects, pooled_counts=by_layer, baseline_dose_relative_to_fixed=relative,
                 baseline_dose_within_tolerance=dose_matched, health_failures=failures, qualification=gate,
+                native_cbp_numerical_failures=numerical_failures,
                 practical_superiority_vs_baselines=(
                     gate_passes and dose_matched and not any(failures[arm] for arm in (*BASELINES, RESTRICTED))
                     and all(effects[arm][METRICS[0]]["lower_pp"] > margin for arm in BASELINES)),

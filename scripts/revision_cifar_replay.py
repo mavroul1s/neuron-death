@@ -48,7 +48,7 @@ def event_grid(result, plan, *, allow_empty=False):
     return grid
 
 
-def load_arm(path, seed, arm, plan, plan_sha256, *, split="test"):
+def load_arm(path, seed, arm, plan, plan_sha256, *, split="test", check_metrics=True):
     result = json.loads(path.read_bytes())
     classes, order = expected_classes(seed, plan["benchmark"])
     if (result["seed"] != seed or result["arm"] != arm or result["plan_sha256"] != plan_sha256
@@ -56,7 +56,7 @@ def load_arm(path, seed, arm, plan, plan_sha256, *, split="test"):
             or result["task_classes"] != classes or result["class_order"] != order
             or result.get("cnn") != plan.get("cnn")):
         raise ValueError(f"Run differs from the frozen design: {path}")
-    records, by_task = checked_records(path, result, plan["benchmark"])
+    records, by_task = checked_records(path, result, plan["benchmark"], check_metrics=check_metrics)
     if any(validation is None for _, validation in by_task.values()):
         raise ValueError(f"Missing official test identity: {path}")
     return result, records, by_task

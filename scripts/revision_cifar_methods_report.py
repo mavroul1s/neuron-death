@@ -90,7 +90,7 @@ def is_digest(value):
     return isinstance(value, str) and len(value) == 64 and all(char in "0123456789abcdef" for char in value)
 
 
-def checked_records(path, run, benchmark):
+def checked_records(path, run, benchmark, *, check_metrics=True):
     by_step = {}
     by_task = {}
     tasks = (benchmark["late_hard_tasks_zero_based"] if run["arm"] == "fresh"
@@ -108,7 +108,7 @@ def checked_records(path, run, benchmark):
                 or (validation_hash is not None and not is_digest(validation_hash))
                 or (task in by_task and by_task[task] != identities)):
             raise ValueError(f"Inconsistent batch or validation identity on task {task}: {path}")
-        if (not 0 <= record["val_accuracy"] <= 1 or not 0 <= record["within_accuracy"] <= 1
+        if check_metrics and (not 0 <= record["val_accuracy"] <= 1 or not 0 <= record["within_accuracy"] <= 1
                 or not np.isfinite(record["val_loss"]) or record["val_loss"] < 0
                 or not np.isfinite(record["output_grad_norm"]) or record["output_grad_norm"] < 0):
             raise ValueError(f"Invalid held-out metrics on {key}: {path}")
