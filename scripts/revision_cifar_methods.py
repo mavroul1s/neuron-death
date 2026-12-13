@@ -60,7 +60,7 @@ def recycler_for(arm, model, seed, plan, multiplier, replay_manifest=None):
 
 
 def run(train, heldout, seed, arm, plan, *, multiplier=None, record_reset_events=False,
-        replay_manifest=None, checkpoint=None, record_age_shadow=False):
+        replay_manifest=None, checkpoint=None, record_age_shadow=False, decision_probe=None):
     started = time.perf_counter()
     set_determinism(seed)
     params = plan["benchmark"]
@@ -132,6 +132,8 @@ def run(train, heldout, seed, arm, plan, *, multiplier=None, record_reset_events
             selection_events = saved["selection_events"]
             if record_age_shadow:
                 age_shadow = saved["age_shadow"]
+            if decision_probe is not None:
+                decision_probe.restore(saved["decision_probe"])
             prior_elapsed = saved["elapsed_s"]
             print(f"RESUME seed={seed} arm={arm} completed_tasks={start_task}", flush=True)
 
@@ -157,7 +159,11 @@ def run(train, heldout, seed, arm, plan, *, multiplier=None, record_reset_events
         validation_hash = hashlib.sha256(val_ids.numpy().tobytes()).hexdigest()
         validation_x = normalize(x_eval[val_ids]).permute(0, 3, 1, 2)
         validation_y = y_eval[val_ids]
-        for step, indices in enumerate(torch.from_numpy(schedule), start=1):
+        step_batches = torch.from_numpy(schedule)
+        if decision_probe is not None:
+            decision_probe.begin_task(task, step_batches, training_x, training_y, validation_x, validation_y,
+                                      batch_hash, validation_hash)
+        for step, indices in enumerate(step_batches, start=1):
             global_step = task * steps + step
             xb, yb = training_x[indices].permute(0, 3, 1, 2), training_y[indices]
             optimizer.zero_grad(set_to_none=True)
@@ -186,6 +192,8 @@ def run(train, heldout, seed, arm, plan, *, multiplier=None, record_reset_events
             if cbp is not None:
                 task_resets += cbp.step(posts)
             if recycler is not None and recycler.due(global_step):
+                if decision_probe is not None:
+                    decision_probe.observe(step, global_step, model, optimizer, recycler, xb)
                 event = recycler.run_event(model, optimizer, xb, xb, global_step, task)
                 for layer, selected in event.recycled.items():
                     task_resets[layer] += selected.size
@@ -221,7 +229,8 @@ def run(train, heldout, seed, arm, plan, *, multiplier=None, record_reset_events
                             stream_rng=rng.bit_generator.state, torch_rng=torch.get_rng_state(),
                             task_classes=task_classes, records=records, reset_counts=reset_counts,
                             reset_events=reset_events, selection_events=selection_events, elapsed_s=elapsed,
-                            **({"age_shadow": age_shadow} if record_age_shadow else {})), staging)
+                            **({"age_shadow": age_shadow} if record_age_shadow else {}),
+                            **({"decision_probe": decision_probe.events} if decision_probe is not None else {})), staging)
             staging.replace(checkpoint_path)
         if (task + 1) % 5 == 0 or task + 1 == params["tasks"]:
             print(f"seed={seed} arm={arm} task={task + 1}/{params['tasks']} "

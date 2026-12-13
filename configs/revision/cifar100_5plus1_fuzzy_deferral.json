@@ -1,0 +1,14 @@
+{
+  "stage": "prospective exact-budget comparison of fuzzy and random reset deferral",
+  "base_plan_sha256": "3004e7ee46f548717a373412ae015451dd0937afe74ef9c7e5784d1e7010654c",
+  "cnn": {"channels": [16, 16, 16], "fc_dims": [100, 100], "kernel_size": 5, "activation": "gelu"},
+  "widths": [16, 16, 16, 100, 100],
+  "seeds": [531, 532, 533, 534, 535, 536, 537, 538, 539, 540],
+  "windows": [[1, 195], [196, 390]],
+  "followup_updates": 100,
+  "confidence": 0.95,
+  "practical_pp": 0.5,
+  "design": "At the first mixed reset-and-deferral decision in each of two early windows on the five late hard tasks, branch from an unchanged Fuzzy-RA-SNR trajectory immediately before its reset. Within every layer, both branches see the exact same age-only-eligible units and defer the exact same count. Use the original Fuzzy decision in one branch and draw the deferred subset uniformly in the other. Reset the remaining candidate units with the common operator. Keep outstanding recovery, initialization draws, optimizer state and future minibatches paired. Permit no additional resets during the 100-update follow-up in either branch. Advance the original trajectory independently of the branches.",
+  "primary": "At 100 updates, compare official-test accuracy across 100 logits, taking fuzzy minus random in each pair and averaging over triggered windows per seed. Use a two-sided paired 95 percent t interval over the ten seed means. Require all ten seeds to have a pair, healthy donor training and a lower bound above 0.5 pp to support a practical local benefit. Report triggered and empty windows, realized deferrals, and uncertainty. At-update-zero accuracy is descriptive.",
+  "interpretation": "This comparison identifies the local value of choosing which eligible neurons to defer on states reached by Fuzzy-RA-SNR. It does not estimate whole-stream autonomous performance or justify adjustment of the original fuzzy rule. No optional stopping, selection on accuracy or reuse of the previous evaluation seeds."
+}

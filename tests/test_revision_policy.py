@@ -5,6 +5,8 @@ import pytest
 import torch
 
 from scripts.revision_cifar_methods import recycler_for
+from scripts.revision_cifar_cnn_cbp import DEFAULT_REFERENCE, native_adam
+from scripts.revision_cifar_fuzzy_deferral import DeferralProbe, random_reset_ids
 from src.fuzzy_threshold import FuzzyThresholdConfig, FuzzyThresholdMonitor
 from src.interventions import Recycler, RecyclerConfig
 from src.models import MLP, SmallCNN
@@ -72,6 +74,52 @@ def test_relu_and_gelu_cnn_start_with_identical_parameters_but_differ_on_negativ
         result.sum().backward()
         assert result.item() <= 0
         assert (value.grad.item() == 0) == (net.activation_name == "relu")
+
+
+def test_fuzzy_deferral_forks_preserve_parent_and_exact_veto_counts():
+    if not DEFAULT_REFERENCE.exists():
+        pytest.skip("Pinned Continual Backprop checkout unavailable")
+    rng = torch.Generator().manual_seed(7)
+    model = SmallCNN(channels=[4], fc_dims=[4], image_size=8, kernel_size=3, out_features=3,
+                     activation="gelu", generator=rng)
+    optimizer = native_adam(model, 0.0003)
+    plan = dict(recovery_boost=2.0, recovery_steps=100, followup_updates=2, windows=[[1, 1]],
+                benchmark=dict(late_hard_tasks_zero_based=[0]))
+    recycler = recycler_for("full", model, 531, plan, None)
+    data = torch.rand(6, 8, 8, 3, generator=rng)
+    labels = torch.tensor([0, 1, 2, 0, 1, 2])
+    batches = torch.arange(6).reshape(3, 2)
+    xb = data[batches[0]].permute(0, 3, 1, 2)
+    logits, _, posts = model.forward_with_activations(xb)
+    recycler.observe_activations(posts)
+    loss = torch.nn.functional.cross_entropy(logits, labels[batches[0]])
+    loss.backward()
+    recycler.observe_threshold_gradients(model, 1, 0)
+    optimizer.step()
+    for ages, base in zip(recycler._snr_ages, recycler._snr_thresholds, strict=True):
+        ages[:] = [910, 910, 0, 0]
+        base[:] = 1000
+    recycler.threshold_monitor.decisions = [fuzzy_snr_thresholds(
+        age, base, [0, 1, 0, 0], [1, 1, 1, 1], [True] * 4, mode="fuzzy_early",
+    ) for age, base in zip(recycler._snr_ages, recycler._snr_thresholds, strict=True)]
+    recycler._snr_pending = [decision["selected"].copy() for decision in recycler.threshold_monitor.decisions]
+    before_model = [p.detach().clone() for p in model.parameters()]
+    before_opt = copy.deepcopy(optimizer.state_dict())
+    before_rng = recycler._weight_gen.get_state()
+    probe = DeferralProbe(plan, 531)
+    probe.begin_task(0, batches, data, labels, xb, labels[batches[0]], "batch", "heldout")
+    probe.observe(1, 1, model, optimizer, recycler, xb)
+    probe.observe(1, 1, model, optimizer, recycler, xb)
+    assert len(probe.events) == 1
+    event = probe.events[0]
+    assert event["eligible"] == [[0, 1], [0, 1]]
+    assert event["fuzzy_reset"] == [[0], [0]]
+    assert event["random_reset"] == [random_reset_ids([0, 1], [0], 531, 1, i) for i in range(2)]
+    assert all(len(ids) == 1 for ids in event["random_reset"])
+    assert torch.equal(before_rng, recycler._weight_gen.get_state())
+    assert all(torch.equal(old, p) for old, p in zip(before_model, model.parameters(), strict=True))
+    for key, state in optimizer.state_dict()["state"].items():
+        assert all(torch.equal(before_opt["state"][key][name], item) for name, item in state.items())
 
 
 def test_warmup_and_variable_batch_sizes_with_two_adjacent_resets():
