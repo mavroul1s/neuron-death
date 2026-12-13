@@ -16,6 +16,7 @@ from scripts.revision_cifar_gate import images
 from src.config import set_determinism
 from src.interventions import Recycler, RecyclerConfig
 from src.models import SmallCNN
+from src.probes import fuzzy_snr_thresholds
 
 
 REPLAY_ARMS = ("replay_snr", "replay_random", "replay_inactive", "replay_snr_random_ties")
@@ -59,7 +60,7 @@ def recycler_for(arm, model, seed, plan, multiplier, replay_manifest=None):
 
 
 def run(train, heldout, seed, arm, plan, *, multiplier=None, record_reset_events=False,
-        replay_manifest=None, checkpoint=None):
+        replay_manifest=None, checkpoint=None, record_age_shadow=False):
     started = time.perf_counter()
     set_determinism(seed)
     params = plan["benchmark"]
@@ -95,6 +96,9 @@ def run(train, heldout, seed, arm, plan, *, multiplier=None, record_reset_events
     reset_counts, task_classes, records = [], [], []
     reset_events = []
     selection_events = []
+    age_shadow = []
+    if record_age_shadow and arm != "full":
+        raise ValueError("The age-only shadow is defined on fuzzy trajectories")
     width = len(model.hidden_dims)
     steps = params["updates_per_task"]
     eval_steps = set(params["eval_steps"])
@@ -126,6 +130,8 @@ def run(train, heldout, seed, arm, plan, *, multiplier=None, record_reset_events
             reset_counts = saved["reset_counts"]
             reset_events = saved["reset_events"]
             selection_events = saved["selection_events"]
+            if record_age_shadow:
+                age_shadow = saved["age_shadow"]
             prior_elapsed = saved["elapsed_s"]
             print(f"RESUME seed={seed} arm={arm} completed_tasks={start_task}", flush=True)
 
@@ -139,6 +145,8 @@ def run(train, heldout, seed, arm, plan, *, multiplier=None, record_reset_events
         batch_hash = hashlib.sha256(train_ids[torch.from_numpy(schedule)].numpy().tobytes()).hexdigest()
         task_resets = np.zeros(width, dtype=np.int64)
         reset_counts.append(task_resets)
+        if record_age_shadow:
+            task_shadow = np.zeros((width, 2), dtype=np.int64)
         if arm == "fresh":
             if task not in paired_tasks:
                 continue
@@ -160,6 +168,18 @@ def run(train, heldout, seed, arm, plan, *, multiplier=None, record_reset_events
             loss.backward()
             if recycler is not None:
                 recycler.observe_threshold_gradients(model, global_step, task)
+                if record_age_shadow:
+                    monitor = recycler.threshold_monitor
+                    for layer, decision in enumerate(monitor.decisions):
+                        age = recycler._snr_ages[layer]
+                        base = recycler._snr_thresholds[layer]
+                        eligible = fuzzy_snr_thresholds(
+                            age, base, decision["short_gradient"], decision["long_gradient"], decision["ready"],
+                            gain=monitor.cfg.gain, min_age=recycler.cfg.snr_min_age,
+                            max_age=recycler.cfg.snr_tau_max, mode="age_only_early",
+                        )["selected"]
+                        task_shadow[layer] += [np.count_nonzero(eligible),
+                                               np.count_nonzero(eligible & ~decision["selected"])]
                 recycler.apply_recovery_gradient_boost(model, global_step)
             optimizer.step()
 
@@ -189,6 +209,8 @@ def run(train, heldout, seed, arm, plan, *, multiplier=None, record_reset_events
                 ))
         if recycler is not None:
             recycler.end_task(task)
+        if record_age_shadow:
+            age_shadow.append(task_shadow.tolist())
         elapsed = prior_elapsed + time.perf_counter() - started
         if checkpoint is not None:
             staging = checkpoint_path.with_suffix(".staging")
@@ -198,7 +220,8 @@ def run(train, heldout, seed, arm, plan, *, multiplier=None, record_reset_events
                             cbp=cbp.state_dict() if cbp is not None else None,
                             stream_rng=rng.bit_generator.state, torch_rng=torch.get_rng_state(),
                             task_classes=task_classes, records=records, reset_counts=reset_counts,
-                            reset_events=reset_events, selection_events=selection_events, elapsed_s=elapsed), staging)
+                            reset_events=reset_events, selection_events=selection_events, elapsed_s=elapsed,
+                            **({"age_shadow": age_shadow} if record_age_shadow else {})), staging)
             staging.replace(checkpoint_path)
         if (task + 1) % 5 == 0 or task + 1 == params["tasks"]:
             print(f"seed={seed} arm={arm} task={task + 1}/{params['tasks']} "
@@ -211,6 +234,7 @@ def run(train, heldout, seed, arm, plan, *, multiplier=None, record_reset_events
                 **({"cnn": architecture} if "cnn" in plan else {}),
                 **({"reset_events": reset_events} if record_reset_events else {}),
                 **({"selection_events": selection_events} if arm in SCORED_REPLAY_ARMS and record_reset_events else {}),
+                **({"age_shadow": age_shadow} if record_age_shadow else {}),
                 **({"manifest_sha256": recycler.cfg.schedule_sha256} if replay_manifest else {}))
 
 

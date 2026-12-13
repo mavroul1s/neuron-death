@@ -98,12 +98,14 @@ def checked_calibration(root, plan, digest):
     return expected["chosen"]
 
 
-def train_arm(root, seed, arm, setting, plan, digest, train_path, test_path):
+def train_arm(root, seed, arm, setting, plan, digest, train_path, test_path, *, selected_settings=None,
+              record_age_shadow=False):
     if seed in plan["calibration_seeds"] and setting in plan["settings"][arm]:
         target, split = artifact(root, seed, arm, setting), "validation"
     elif seed in plan["evaluation_seeds"] and setting is None:
         target, split = artifact(root, seed, arm), "test"
-        setting = checked_calibration(root, plan, digest)[arm]
+        settings = checked_calibration(root, plan, digest) if selected_settings is None else selected_settings
+        setting = settings[arm]
     else:
         raise ValueError("Use a declared calibration setting or a seed from the fixed evaluation cohort")
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -120,7 +122,8 @@ def train_arm(root, seed, arm, setting, plan, digest, train_path, test_path):
             elif arm == "recovery":
                 runtime_plan["recovery_snr_eta"] = setting
             result = run(images(train_path), test, seed, arm, runtime_plan, record_reset_events=True,
-                         checkpoint=(checkpoint, (digest, seed, arm, setting, split)))
+                         checkpoint=(checkpoint, (digest, seed, arm, setting, split)),
+                         record_age_shadow=record_age_shadow)
             result.update(plan_sha256=digest, policy_controls=dict(
                 setting=setting, boost=plan["recovery_boost"], steps=plan["recovery_steps"]))
             write_json(pending, result)

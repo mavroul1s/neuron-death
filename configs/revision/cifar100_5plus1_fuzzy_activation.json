@@ -1,0 +1,17 @@
+{
+  "stage": "paired ReLU and GELU comparison of the fuzzy gradient input",
+  "base_plan_sha256": "3004e7ee46f548717a373412ae015451dd0937afe74ef9c7e5784d1e7010654c",
+  "cnn": {"channels": [16, 16, 16], "fc_dims": [100, 100], "kernel_size": 5},
+  "widths": [16, 16, 16, 100, 100],
+  "calibration_seeds": [511, 512],
+  "evaluation_seeds": [521, 522, 523, 524, 525, 526, 527, 528],
+  "gelu_gate_seeds": [521, 522],
+  "gelu_gate_min_early_gap_pp": 2.0,
+  "age_gains": [0.5, 0.25, 0.75],
+  "dose_relative_tolerance": 0.1,
+  "family_confidence": 0.95,
+  "design": "Pair both activations and methods within every seed using identical initial weights, class order, minibatches, optimizer and held-out examples. Preserve the positive-output firing convention, reset operator and recovery. No change to Fuzzy-RA-SNR. Compare a single common age-only gain against fuzzy gain 0.5 for both activations. Two fresh-versus-continued pairs check the GELU acquisition deficit.",
+  "calibration": "Use only training-release counts on two separate seeds. Keep the default age-only gain 0.5 if all four pooled relative count gaps (ReLU and GELU, whole stream and late hard tasks) are within 10 percent. Otherwise measure the two alternative gains and choose the gain with smallest maximum absolute gap across both activations and windows. Keep the declared order for ties. No accuracy selection or evaluation retuning.",
+  "primary": "Assess whether Fuzzy minus age-only is positive and practically important under GELU and whether it is larger under GELU than ReLU. Average early official-test accuracy after 78, 195 and 390 updates on the five late hard tasks within each seed. Use paired two-sided Bonferroni t intervals across the GELU contrast and paired activation interaction with 95 percent family confidence. Report ReLU and final accuracy descriptively.",
+  "interpretation": "Require a lower bound above 0.5 pp, paired health, passed GELU gate and realized dose tolerance to claim a practical GELU benefit. An activation advantage additionally requires both activation dose checks and a positive interaction interval. Report all counts and per-seed effects even if a check fails. Separately count age-only eligible unit-updates and gradient vetoes on the very same fuzzy trajectory, using its identical gain and positive-firing age. This diagnostic measures decisions, rather than estimating an accuracy effect."
+}

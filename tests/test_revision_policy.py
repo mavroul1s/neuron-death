@@ -62,6 +62,18 @@ def test_cifar_age_control_is_gradient_invariant_and_shares_recovery():
         assert threshold["effective_threshold"].tolist() == [939]
 
 
+def test_relu_and_gelu_cnn_start_with_identical_parameters_but_differ_on_negative_gradients():
+    nets = [SmallCNN(channels=[4, 4, 4], fc_dims=[8, 8], kernel_size=5, activation=activation,
+                     generator=torch.Generator().manual_seed(7)) for activation in ("relu", "gelu")]
+    assert all(torch.equal(left, right) for left, right in zip(*[net.parameters() for net in nets], strict=True))
+    for net in nets:
+        value = torch.tensor([-1.0], requires_grad=True)
+        result = net.act(value)
+        result.sum().backward()
+        assert result.item() <= 0
+        assert (value.grad.item() == 0) == (net.activation_name == "relu")
+
+
 def test_warmup_and_variable_batch_sizes_with_two_adjacent_resets():
     net = SmallCNN(channels=[2],fc_dims=[3],image_size=8)
     cfg = RecyclerConfig(kind="snr_fuzzy_recovery",snr_tau_max=1000,
