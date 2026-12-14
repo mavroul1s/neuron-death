@@ -1,0 +1,42 @@
+{
+  "stage": "Prospective crossed selector-by-timetable replication on Permuted Fashion-MNIST",
+  "benchmark": {
+    "tasks": 100,
+    "updates_per_task": 125,
+    "batch_size": 128,
+    "examples_per_task": 16000,
+    "subset_seed": 241209,
+    "validation_size": 2048,
+    "validation_seed": 241214,
+    "eval_steps": [13, 31, 62, 125],
+    "late_hard_tasks_zero_based": [80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94, 95, 96, 97, 98, 99],
+    "gate_min_final_within_task_accuracy_pct": 40.0,
+    "learning_rate": 0.03,
+    "momentum": 0.9
+  },
+  "widths": [256, 256, 256],
+  "data_sha256": "c8be4863163984bb4dc83fc5142e8b370558c223ccfa5be27f42aa85ca09d6e0",
+  "prior_development_probe_seeds": [101, 102, 103],
+  "prior_development_probe_size": 128,
+  "prior_exclusion_seeds": [111, 112, 113],
+  "prior_filtered_probe_seeds": [201, 202, 203, 204, 205, 206, 207, 208, 209, 210, 211, 212, 213, 214, 215, 216, 217, 218, 219, 220, 221, 222, 223, 224],
+  "prior_probe_size": 512,
+  "gate_seeds": [601, 602, 603],
+  "evaluation_seeds": [611, 612, 613, 614, 615, 616, 617, 618, 619, 620, 621, 622, 623, 624, 625, 626, 627, 628, 629, 630, 631, 632, 633, 634, 635, 636, 637, 638, 639, 640, 641, 642, 643, 644, 645, 646, 647, 648, 649, 650, 651, 652, 653, 654, 655, 656, 657, 658],
+  "gate_min_early_gap_pp": 2.0,
+  "gate_min_mean_within_task_gap_pp": 2.0,
+  "warmup_updates": 25,
+  "interval_updates": 5,
+  "recovery_boost": 2.0,
+  "recovery_steps": 100,
+  "confidence": 0.95,
+  "practical_pp": 0.5,
+  "planning": {
+    "assumed_interaction_pp": -2.0,
+    "assumed_seed_sd_pp": 3.64,
+    "rationale": "Fix 48 independent streams, giving approximately 80% power to clear the negative margin under the planning effect and the observed CIFAR-100 interaction variance. The variance in the replication benchmark is unknown."
+  },
+  "qualification": "Three separate validation seed pairs. Each requires fresh-minus-continued early accuracy above 2 pp, mean final accuracy at least 40% for both arms, finite metrics and positive checkpoint output gradients. All ten categories are present in each task. Use only a disjoint training-release validation set for qualification. Open the official-test evaluation cohort only after qualification passes.",
+  "schedule": "Use the same Fuzzy-RA-SNR donor, SNR ranker, uniform selector, reset and recovery implementation as in CIFAR-100. Replay the donor or redistribute its task and layer quotas over 5-update opportunities after 25 global warmup updates. This matches the prior grid and warmup as fractions of a task.",
+  "primary": "Mean early current-task accuracy over checkpoints at updates 13, 31 and 62 on tasks 81–100, evaluated on the fixed official-test subset over all ten outputs. Use a two-sided paired 95% t interval across the complete 48-seed cohort for the donor random-minus-SNR contrast minus the periodic random-minus-SNR contrast. A replication of practical importance requires the upper bound below -0.5 pp. An interval wholly above +0.5 pp supports a practically opposite effect, while an interval contained within ±0.5 pp supports a practically small effect in this benchmark. Report the seed-level data, both descriptive end-of-task contrasts, and the decision regardless of outcome."
+}

@@ -17,6 +17,26 @@ from src.models import SmallCNN
 PLAN = Path(__file__).resolve().parents[1] / "configs/revision/cifar100_5plus1_development.json"
 
 
+def expected_classes(seed, benchmark, *, rng=None):
+    rng = np.random.default_rng(seed) if rng is None else rng
+    groups = benchmark.get("class_groups")
+    if groups is not None:
+        order = rng.permutation(len(groups))
+        tasks = [groups[index] for index in order]
+        return tasks, [label for task in tasks for label in task]
+    order = rng.permutation(100).tolist()
+    sizes = benchmark["classes_in_pair"]
+    offset = 0
+    tasks = []
+    for task in range(benchmark["tasks"]):
+        stop = offset + sizes[task % len(sizes)]
+        tasks.append(order[offset:stop])
+        offset = stop
+    if offset > len(order):
+        raise ValueError("Benchmark uses more classes than the source dataset")
+    return tasks, order
+
+
 def batches_for(indices, updates, batch_size, rng):
     samples = updates * batch_size
     epochs = (samples + len(indices) - 1) // len(indices)

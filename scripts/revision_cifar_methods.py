@@ -10,7 +10,7 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 
-from scripts.revision_cifar_5plus1 import batches_for
+from scripts.revision_cifar_5plus1 import batches_for, expected_classes
 from scripts.revision_cifar_cnn_cbp import NativeConvCBP, native_adam
 from scripts.revision_cifar_gate import images
 from src.config import set_determinism
@@ -65,7 +65,7 @@ def run(train, heldout, seed, arm, plan, *, multiplier=None, record_reset_events
     set_determinism(seed)
     params = plan["benchmark"]
     rng = np.random.default_rng(seed)
-    class_order = rng.permutation(100).tolist()
+    stream_tasks, class_order = expected_classes(seed, params, rng=rng)
     x, y = train
     classes_train = [torch.where(y == label)[0] for label in range(100)]
     n_val = params["validation_per_class"]
@@ -103,8 +103,6 @@ def run(train, heldout, seed, arm, plan, *, multiplier=None, record_reset_events
     steps = params["updates_per_task"]
     eval_steps = set(params["eval_steps"])
     paired_tasks = set(params["late_hard_tasks_zero_based"])
-    counts = params["classes_in_pair"]
-    offset = 0
     start_task = 0
     prior_elapsed = 0.0
     if checkpoint is not None:
@@ -125,7 +123,6 @@ def run(train, heldout, seed, arm, plan, *, multiplier=None, record_reset_events
             torch.set_rng_state(saved["torch_rng"])
             start_task = len(saved["task_classes"])
             task_classes = saved["task_classes"]
-            offset = sum(map(len, task_classes))
             records = saved["records"]
             reset_counts = saved["reset_counts"]
             reset_events = saved["reset_events"]
@@ -138,9 +135,7 @@ def run(train, heldout, seed, arm, plan, *, multiplier=None, record_reset_events
             print(f"RESUME seed={seed} arm={arm} completed_tasks={start_task}", flush=True)
 
     for task in range(start_task, params["tasks"]):
-        n_classes = counts[task % len(counts)]
-        classes = class_order[offset:offset + n_classes]
-        offset += n_classes
+        classes = stream_tasks[task]
         task_classes.append(classes)
         train_ids = torch.cat([classes_train[label] for label in classes])
         schedule = batches_for(np.arange(len(train_ids)), steps, params["batch_size"], rng)

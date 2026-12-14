@@ -1,0 +1,235 @@
+{
+  "stage": "CIFAR-100 superclass stream, crossed reset selector and timing",
+  "benchmark": {
+    "tasks": 20,
+    "batch_size": 32,
+    "updates_per_task": 500,
+    "learning_rate": 0.0003,
+    "validation_per_class": 50,
+    "channel_mean": [
+      0.5071,
+      0.4867,
+      0.4408
+    ],
+    "channel_std": [
+      0.2675,
+      0.2565,
+      0.2761
+    ],
+    "eval_steps": [
+      50,
+      125,
+      250,
+      500
+    ],
+    "late_hard_tasks_zero_based": [
+      15,
+      16,
+      17,
+      18,
+      19
+    ],
+    "gate_min_final_within_task_accuracy_pct": 35.0,
+    "class_groups": [
+      [
+        4,
+        30,
+        55,
+        72,
+        95
+      ],
+      [
+        1,
+        32,
+        67,
+        73,
+        91
+      ],
+      [
+        54,
+        62,
+        70,
+        82,
+        92
+      ],
+      [
+        9,
+        10,
+        16,
+        28,
+        61
+      ],
+      [
+        0,
+        51,
+        53,
+        57,
+        83
+      ],
+      [
+        22,
+        39,
+        40,
+        86,
+        87
+      ],
+      [
+        5,
+        20,
+        25,
+        84,
+        94
+      ],
+      [
+        6,
+        7,
+        14,
+        18,
+        24
+      ],
+      [
+        3,
+        42,
+        43,
+        88,
+        97
+      ],
+      [
+        12,
+        17,
+        37,
+        68,
+        76
+      ],
+      [
+        23,
+        33,
+        49,
+        60,
+        71
+      ],
+      [
+        15,
+        19,
+        21,
+        31,
+        38
+      ],
+      [
+        34,
+        63,
+        64,
+        66,
+        75
+      ],
+      [
+        26,
+        45,
+        77,
+        79,
+        99
+      ],
+      [
+        2,
+        11,
+        35,
+        46,
+        98
+      ],
+      [
+        27,
+        29,
+        44,
+        78,
+        93
+      ],
+      [
+        36,
+        50,
+        65,
+        74,
+        80
+      ],
+      [
+        47,
+        52,
+        56,
+        59,
+        96
+      ],
+      [
+        8,
+        13,
+        48,
+        58,
+        90
+      ],
+      [
+        41,
+        69,
+        81,
+        85,
+        89
+      ]
+    ]
+  },
+  "cnn": {
+    "channels": [
+      16,
+      16,
+      16
+    ],
+    "fc_dims": [
+      100,
+      100
+    ],
+    "kernel_size": 5
+  },
+  "widths": [
+    16,
+    16,
+    16,
+    100,
+    100
+  ],
+  "gate_seeds": [
+    551,
+    552,
+    553
+  ],
+  "gate_min_early_gap_pp": 2.0,
+  "gate_min_mean_within_task_gap_pp": 2.0,
+  "evaluation_seeds": [
+    561,
+    562,
+    563,
+    564,
+    565,
+    566,
+    567,
+    568,
+    569,
+    570,
+    571,
+    572,
+    573,
+    574,
+    575,
+    576
+  ],
+  "recovery_boost": 2.0,
+  "recovery_steps": 100,
+  "test_md5": "f0ef6b0ae62326f3e7ffdfab6717acfc",
+  "warmup_updates": 100,
+  "interval_updates": 20,
+  "confidence": 0.95,
+  "practical_pp": 0.5,
+  "planning": {
+    "assumed_interaction_pp": 2.0,
+    "assumed_seed_sd_pp": 2.0,
+    "rationale": "The interaction variance is unknown. A planning SD of 2.0 pp is moderately above the 1.54 pp standard deviation in the two-convolution random versus SNR matched replay. Fix 16 fresh training streams before any evaluation."
+  },
+  "qualification": "Three separate training-release validation pairs. All pairs must meet the existing health criterion and have a fresh-minus-continuous early gap above 2 pp. The mean paired within-task (five-way) gap must also exceed 2 pp. Authorize the official-test evaluation after qualification.",
+  "schedule": "Produce a Fuzzy-RA-SNR donor per seed. The periodic schedule uses the exact donor reset total for each task and layer. Distribute each quota cumulatively and uniformly over 20-update opportunities after 100 global warmup updates. Keep the 100-logit head, optimizer, reset operator and recovery shared.",
+  "primary": "Per-seed difference of paired contrasts (random minus SNR under fuzzy timing) minus (random minus SNR under periodic timing). Mean early official-test current-task accuracy over 50, 125 and 250 updates on zero-based tasks 15\u201319 using all 100 logits. Two-sided 95% paired t interval across the fixed cohort. A practically positive interaction requires the lower bound above +0.5 pp, a practically reversed interaction requires the upper bound below -0.5 pp, and a practically small interaction requires the whole interval inside the margin. Report all four arms, simple effects, final accuracy, health and doses. Any unhealthy run keeps the confirmatory decision unavailable."
+}

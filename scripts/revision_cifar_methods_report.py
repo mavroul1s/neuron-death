@@ -6,6 +6,7 @@ from pathlib import Path
 
 import numpy as np
 
+from scripts.revision_cifar_5plus1 import expected_classes
 from scripts.revision_replay_confirm import paired_effect
 
 
@@ -20,20 +21,6 @@ def load_plan(path):
     if len(seeds) < 2 or len(set(seeds)) != len(seeds) or plan["calibration_seed"] in seeds:
         raise ValueError("Evaluation seeds must be unique and separate from calibration")
     return plan, hashlib.sha256(raw).hexdigest()
-
-
-def expected_classes(seed, benchmark):
-    order = np.random.default_rng(seed).permutation(100).tolist()
-    sizes = benchmark["classes_in_pair"]
-    offset = 0
-    tasks = []
-    for task in range(benchmark["tasks"]):
-        stop = offset + sizes[task % len(sizes)]
-        tasks.append(order[offset:stop])
-        offset = stop
-    if offset > len(order):
-        raise ValueError("Benchmark uses more classes than the source dataset")
-    return tasks, order
 
 
 def load_run(root, seed, arm, plan, plan_sha256, fixed_multiplier=None):
