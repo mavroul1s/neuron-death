@@ -1,0 +1,13 @@
+{
+  "stage": "CIFAR-100 superclass stream, reset timing at equal checkpoint exposure",
+  "base_plan_sha256": "797c6bb58efd30243bc836214c14e9ed6b8f64fa62e0b7d57adbcf9f6c2e520b",
+  "evaluation_seeds": [701, 702, 703, 704, 705, 706, 707, 708, 709, 710, 711, 712, 713, 714, 715, 716, 717, 718, 719, 720, 721, 722, 723, 724, 725, 726, 727, 728, 729, 730, 731, 732, 733, 734, 735, 736, 737, 738, 739, 740, 741, 742, 743, 744, 745, 746, 747, 748],
+  "qualification": "Reuse the previously passed training-release qualification on seeds 551–553 because the benchmark and no-reset reference are unchanged. Revalidate those records before evaluation. The evaluation uses new training streams and the original official test split.",
+  "schedule": "Cross SNR ranking and uniform random selection with exact donor timing and evenly spaced placement of the very same reset events inside each checkpoint interval. For each task and interval (lower, upper], including the first task's 100-update warmup, let n be the number of donor events and w the number of eligible optimizer steps. Place the jth donor event, numbered from zero in its original order, at lower + 1 + floor((2*j + 1)*w/(2*n)). Preserve the complete vector of layer quotas for each event and never move it across a checkpoint. Reset events at evaluation steps occur before scoring. The reset operator and recovery boost are inherited from the base plan.",
+  "primary": "The seed-level (random minus SNR under donor timing) minus (random minus SNR under spread timing), on the inherited early 100-logit endpoint at updates 50, 125 and 250 on tasks 16–20. The fixed 48-seed mean and two-sided 95% paired t interval are primary. A replication of practical importance in the expected direction requires an upper limit below -0.5 pp. An interval wholly above +0.5 pp supports a practical effect in the opposite direction. An interval wholly inside ±0.5 pp supports a practically small effect for this schedule contrast. Other cases are inconclusive against the margin. Any unhealthy run keeps the confirmatory decision unavailable. Per-checkpoint outcomes, five-logit early and 100-logit final accuracy are descriptive.",
+  "planning": {
+    "assumed_interaction_pp": -2.0,
+    "assumed_seed_sd_pp": 3.64,
+    "rationale": "Use the prior whole-task-matched CIFAR-100 interaction's observed variability for design. Forty-eight complete paired seeds yield approximately 80% power to clear the negative practical margin if the assumptions hold. Under checkpoint-dose matching the true effect may be smaller. No interim analysis or sample-size changes."
+  }
+}
