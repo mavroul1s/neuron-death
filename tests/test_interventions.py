@@ -64,6 +64,27 @@ def test_redo_preserves_function(gen):
     )
 
 
+def test_redo_replay_honors_quota_with_stable_ties(gen, tmp_path):
+    model = make_model(gen, hidden=(4,), in_features=6, out_features=2)
+    with torch.no_grad():
+        model.incoming_linear(0).weight.zero_()
+        model.incoming_linear(0).bias.copy_(torch.tensor([9.0, 1.0, 1.0, 0.0]))
+    batch = torch.ones(3, 6)
+    manifest = tmp_path / "schedule.json"
+    manifest.write_text('{"widths": [4], "events": [[1, [2]]], "total_resets": 2}')
+    recycler = Recycler(RecyclerConfig(kind="snr_dose_yoked", event_composition=False,
+                                       yoked_schedule_path=str(manifest), replay_selection="redo"), seed=7)
+    recycler.initialize_learning_monitor(model)
+    recycler.load_snr_dose_yoked_schedule(manifest, model.hidden_dims)
+    _, _, activations = model.forward_with_activations(batch)
+    recycler.observe_activations(activations)
+
+    result = recycler.run_event(model, None, batch, batch, step=1, task_idx=0)
+
+    assert result.recycled[0].tolist() == [1, 3]
+    np.testing.assert_allclose(result.selection_scores[0], np.array([9.0, 1.0, 1.0, 0.0]) / 2.75)
+
+
 def test_redo_zeroes_outgoing_and_resamples_incoming(gen):
     """The two halves of Algorithm 1, checked separately."""
     model = _dead_model(gen)

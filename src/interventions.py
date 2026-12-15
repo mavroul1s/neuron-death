@@ -295,7 +295,7 @@ class RecyclerConfig:
                 raise ValueError("snr_recovery recovery_steps must be positive")
         elif self.recovery_boost != 1.0 or self.recovery_steps != 0:
             raise ValueError("recovery parameters are only valid for snr_recovery")
-        if self.replay_selection not in ("snr", "random", "inactive", "snr_random_ties") or (
+        if self.replay_selection not in ("snr", "random", "inactive", "snr_random_ties", "redo") or (
                 self.replay_selection != "snr" and self.kind != "snr_dose_yoked"):
             raise ValueError("random replay selection requires a dose-yoked control")
         if self.schedule_sha256 and (
@@ -766,6 +766,14 @@ class Recycler:
                     else None
                 )
 
+            elif self.cfg.kind == "snr_dose_yoked" and self.cfg.replay_selection == "redo":
+                _, _, score_posts = model.forward_with_activations(score_x)
+                layer_scores = [
+                    probes.sokar_scores(probes.mean_abs_activation(probes.as_unit_matrix(post)))
+                    .cpu().numpy()
+                    for post in score_posts
+                ]
+                cur_probes = ref_probes = grama_scores = None
             else:
                 # These policies select from age/threshold state or replay counts.
                 layer_scores = [np.full(width, np.nan) for width in model.hidden_dims]
@@ -809,7 +817,13 @@ class Recycler:
                     ages = self._snr_ages[layer_idx].astype(np.float64)
                     thresholds = self._snr_thresholds[layer_idx].astype(np.float64)
                     method_scores = ages / thresholds
-                    if self.cfg.replay_selection in ("snr", "snr_random_ties"):
+                    if self.cfg.replay_selection == "redo":
+                        method_scores = scores
+                        order = np.argsort(scores, kind="stable")
+                        selection_metric = "sokar_activation_dose_yoked"
+                        if k:
+                            result.selection_scores[layer_idx] = scores
+                    elif self.cfg.replay_selection in ("snr", "snr_random_ties"):
                         if self._tie_rng is None:
                             order = np.argsort(-method_scores, kind="stable")
                         else:

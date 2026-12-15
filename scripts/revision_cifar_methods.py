@@ -19,8 +19,8 @@ from src.models import SmallCNN
 from src.probes import fuzzy_snr_thresholds
 
 
-REPLAY_ARMS = ("replay_snr", "replay_random", "replay_inactive", "replay_snr_random_ties")
-SCORED_REPLAY_ARMS = ("replay_inactive", "replay_snr_random_ties")
+REPLAY_ARMS = ("replay_snr", "replay_random", "replay_inactive", "replay_snr_random_ties", "replay_redo")
+SCORED_REPLAY_ARMS = ("replay_inactive", "replay_snr_random_ties", "replay_redo")
 
 
 def test_images(path, md5):
