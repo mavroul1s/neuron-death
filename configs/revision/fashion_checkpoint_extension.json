@@ -1,0 +1,14 @@
+{
+  "stage": "Within-cohort follow-up to study B, selected after inspecting B. Not a new independent replication.",
+  "parent_plan_sha256": "7e75502586bc0e65ab111e9404fbd4fff3c6050f41d34453921f401e51c8ce10",
+  "parent_audit_sha256": "4e984bd1588fbc2ddae8dfae6bebff826794112ed58ca5afd6496d65ac33bef7",
+  "spread_code_sha256": "c7fca1d503638003a7a9ea6aaf9250b5a9d0dc149cb20e1b3ef7e74df948168c",
+  "cohort": "All 48 evaluation seeds from the parent, 611 through 658. Same donor files, samples, permutations, initialization, training protocol, test subset and 100 tasks per trajectory. No new tuning or exclusions. Check every original replay for exact agreement.",
+  "timetables": ["spread", "fuzzy", "periodic"],
+  "selectors": ["snr", "random"],
+  "design": "Use the study C midpoint rule within (0,13], (13,31], (31,62], (62,125] in every task with the original warmup. Keep whole ordered events and layer quotas of the fuzzy donor. Fuzzy is the recorded donor timetable. Periodic is the original whole-task control.",
+  "primary": "Mean post-event accuracy in percent over steps 13,31,62 of tasks 81 to 100. Compute random minus SNR within each timetable and donor minus spread of those contrasts within seed. Report the two-sided paired 95% Student interval across all 48 seeds. Strong support in the original direction requires upper bound below -0.5 pp. Lower above +0.5 supports a practically opposite effect. An interval wholly inside +/-0.5 supports a practically small effect. Otherwise magnitude unresolved. Also report which selector leads on each schedule. A shift does not imply a reversal.",
+  "secondary": "Report donor minus periodic and spread minus periodic (the difference between the two interactions), final step 125, individual checkpoints, and immediate impact. Compare pre and post scores at every checkpoint, using the same score when no event occurs. Also average post minus pre over all late reset events within seed and arm. Record the score after one more within-task optimizer update, before any reset at that step, and after five when no earlier intervening event occurs. Lag summaries use the same eligible events at all three times. No counterfactual recovery claim. Report event counts and displacement. Seed is the inference unit throughout. Secondary intervals are descriptive.",
+  "lag_updates": [1,5],
+  "test_size": 1876
+}
