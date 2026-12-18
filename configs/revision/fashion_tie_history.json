@@ -1,0 +1,13 @@
+{
+  "stage": "Within-cohort follow-up to the 17 December 2026 review. The diagonals and event diagnostics were known when this plan was written. No new holdout or independent replication.",
+  "ties_plan_sha256": "dc5b24586a5fdb9fde8622367394e9a9225d452fc32153fdde2418b1440255ad",
+  "ties_audit_sha256": "e95d31cad2c69c65a05fe0106ba424516644f68096e35292abe46701109ca7f2",
+  "schedules": ["fuzzy", "periodic"],
+  "histories": ["I", "R"],
+  "design": "Use all 48 original Permuted Fashion-MNIST seeds 611 through 658 and frozen schedules. For each schedule and seed reconstruct both 100-task SNR histories I (index ties) and R (random ties). At entry to each task 81-100 clone each history before any updates, retaining weights, momentum, recycler state, recovery, thresholds, minibatches and independent replacement generator. Switch only the current tie policy for the clone and discard its state at task end. Random permutations use the original stream [seed,0x5EED3] aligned by event and layer even for an I history. The unswitched histories must reproduce all original checkpoint accuracies, events and identities exactly.",
+  "primary": "Let A_hc be the per-seed mean post-reset current-task accuracy in percentage points at steps 13,31,62 over tasks 81-100, with history h and current tie rule c. The primary contrast is (A_IR-A_II) on periodic minus (A_IR-A_II) on the recorded donor schedule. It measures the differential benefit of switching only the current task after index history. Use all 48 paired seed values with a two-sided 95% Student interval. An interval wholly above +0.5 pp supports a practically positive immediate contribution, wholly below -0.5 pp supports its opposite, wholly inside (-0.5,+0.5) supports a small mean. Otherwise practical size is unresolved. Report zero exclusion separately.",
+  "secondary": "Report all cells, both current-policy gains IR-II and RR-RI, both history gains RI-II and RR-IR, their interaction RR-RI-IR+II, and total RR-II per schedule and periodic minus donor. The two paths to the original contrast must each sum exactly. Do not assign a unique fraction with interaction. Compare early, individual steps including task end, and early before any reset at the scoring update. Secondary intervals are descriptive. No tuning or early stopping.",
+  "checks": "No primary decision if histories fail replication, quotas differ, or any arm fails inherited health criteria. Verify signed effects from integer counts, identical sample streams and cloned state, aligned lottery, and all switched choices against scores. The history effect includes the full inherited training state and does not by itself establish retention or the cause of plasticity loss.",
+  "margin_pp": 0.5,
+  "confidence": 0.95
+}
